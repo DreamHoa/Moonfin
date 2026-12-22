@@ -63,6 +63,10 @@ assert.equal(errorStep({ tizen: true, playMethod: 'Transcode' }).message, 'Playb
 // A stalled direct stream skips the reconnect and the reopen.
 assert.equal(tz({ stalled: true, played: true, canReconnect: true }), 'transcode')
 assert.equal(tz({ stalled: true, played: true, triedTranscode: true }), 'reopen')
+const starved = { stalled: true, played: true, retryDirect: true }
+assert.equal(tz(starved), 'reopen')
+assert.equal(tz({ ...starved, reopened: true }), 'transcode')
+assert.equal(tz({ ...starved, playMethod: 'DirectStream' }), 'transcode')
 
 // A Silo copy's buffer comes from a 100 MB budget, three quarters ahead.
 assert.deepEqual(copyBufferSeconds(0), { ahead: 30, behind: 30 })

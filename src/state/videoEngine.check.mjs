@@ -145,6 +145,15 @@ globalThis.__platform = 'tizen'
   ]
   const av = makeAvplay({ tracks, current: [{ type: 'AUDIO', index: 1 }] })
   globalThis.webapis = { avplay: av }
+  const { canRenderEmbeddedPgsInBand } = await import('../platform/tizen/video.js')
+  assert.equal(canRenderEmbeddedPgsInBand(), true)
+  const stream = globalThis.ReadableStream
+  try {
+    globalThis.ReadableStream = undefined
+    assert.equal(canRenderEmbeddedPgsInBand(), false)
+  } finally {
+    globalThis.ReadableStream = stream
+  }
   const audioStreams = [
     { index: 1, codec: 'aac' },
     { index: 2, codec: 'ac3' },
@@ -386,6 +395,91 @@ globalThis.__platform = 'tizen'
   Date.now = realNow
   assert.deepEqual(named('error').slice(errors), [['error', { code: null, message: 'stalled', kind: 'stall' }]])
   await engine.stop()
+}
+
+// A delayed callback alone must not replace a healthy Emby file with a transcode.
+// A buffering timeout can signal complete without delivering another frame.
+{
+  const av = makeAvplay()
+  globalThis.webapis = { avplay: av }
+  const settings = []
+  av.setBufferingParam = (option, unit, seconds) => settings.push(seconds)
+  const realInterval = globalThis.setInterval
+  const realNow = Date.now
+  let now = realNow()
+  let tick
+  let nativeMs = 5000
+  let reads = 0
+  av.getCurrentTime = () => {
+    reads++
+    return nativeMs
+  }
+  const step = (seconds) => {
+    for (let i = 0; i < seconds; i++) {
+      now += 1000
+      tick()
+    }
+  }
+  const errors = named('error').length
+  const opts = { url: 'http://s/v.mkv', playMethod: 'DirectPlay', mediaSource: { MediaStreams: [{ Type: 'Video' }] } }
+  try {
+    globalThis.setInterval = (fn, ms) => (ms === 1000 ? ((tick = fn), 0) : realInterval(fn, ms))
+    Date.now = () => now
+    await engine.open(opts)
+    await engine.open({ ...opts, serverType: 'emby' })
+    assert.deepEqual(settings, [6, 4, 10, 8])
+    av.listener.oncurrentplaytime(5000)
+    step(1)
+    step(2)
+    assert.equal(reads, 0)
+    for (let i = 0; i < 30; i++) {
+      nativeMs += 1000
+      step(1)
+    }
+    assert.equal(engine.currentTime(), 35)
+    assert.deepEqual(named('time').at(-1), ['time', 35])
+    nativeMs = 0
+    step(3)
+    assert.equal(engine.currentTime(), 35)
+    now += 60000
+    step(1)
+    assert.equal(named('error').length, errors, 'an unsampled gap is not a freeze')
+    av.listener.onbufferingstart()
+    step(8)
+    av.listener.onbufferingcomplete()
+    step(6)
+    assert.equal(named('error').length, errors)
+    step(1)
+    assert.deepEqual(named('error').at(-1), ['error', { code: null, message: 'stalled', kind: 'stall', retryDirect: true }])
+
+    await engine.open({ ...opts, serverType: 'emby' })
+    assert.equal(engine.currentTime(), 0, 'a new title never inherits the previous time')
+    av.listener.onbufferingstart()
+    step(19)
+    assert.equal(named('error').length, errors + 1)
+    step(1)
+    assert.deepEqual(named('error').at(-1), ['error', { code: null, message: 'stalled', kind: 'stall' }], 'startup still uses the original fallback')
+
+    await engine.open({ ...opts, serverType: 'emby' })
+    let land
+    av.seekTo = (ms, ok) => (land = ok)
+    const seek = engine.seek(62)
+    const before = reads
+    step(24)
+    assert.equal(reads, before, 'no synchronous clock read while a seek is in flight')
+    land()
+    await seek
+    step(19)
+    assert.equal(named('error').length, errors + 2)
+    av.listener.oncurrentplaytime(63000)
+    step(1)
+    step(20)
+    assert.deepEqual(named('error').slice(errors + 2), [['error', { code: null, message: 'stalled', kind: 'stall' }]])
+  } finally {
+    Date.now = realNow
+    globalThis.setInterval = realInterval
+    await engine.stop()
+  }
 }
 
 // Tizen: a buffer fill is reported as the first one, one after a seek, or a stall.

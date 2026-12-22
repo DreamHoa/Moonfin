@@ -908,6 +908,7 @@ export default function Player(props) {
     engine.setZoom(s.zoomMode, my.aspect)
     await engine.open({
       url: info.url,
+      serverType: my.item?._serverType || session?.serverCredentials?.serverType || getServerType(),
       mimeType: info.mimeType,
       playMethod: info.playMethod,
       mediaSource: info.mediaSource,
@@ -2958,6 +2959,7 @@ export default function Player(props) {
       code: err.code,
       type: err.type,
       stalled: err.kind === 'stall',
+      retryDirect: err.retryDirect === true,
       played: engine.hasMoved(),
       skipTo: s.preroll ? my.list[my.listPos + 1] : null,
       audioOnly: !!source && !(source.MediaStreams || []).some((x) => x.Type === 'Video'),

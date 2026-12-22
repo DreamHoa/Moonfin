@@ -224,9 +224,10 @@ export const getMimeType = (container) => {
 	return mimeTypes[container?.toLowerCase()] || 'video/mp4';
 };
 
-// Tizen keeps the sidecar the server extracts, since the in-band reader isn't wired into
-// the Tizen renderer and dropping the delivery URL would leave PGS with nothing to draw.
-export const canRenderEmbeddedPgsInBand = () => false;
+// AVPlay still gets the first choice of native tracks. When it cannot select one,
+// bitmapSubs can read MKV ranges before asking the server for a full sidecar.
+export const canRenderEmbeddedPgsInBand = () =>
+	typeof ReadableStream === 'function' && typeof Response === 'function' && typeof fetch === 'function';
 
 export const setDisplayWindow = async (rect) => {
 	if (!isAVPlayAvailable) return false;
@@ -355,6 +356,16 @@ export const avplaySetBufferingParams = (opts = {}) => {
 // Overlapping calls are what leave the playhead stuck or throw INVALID_OPERATION,
 // so play, pause, and further seeks are queued here until the active seek lands.
 let seekInFlight = false;
+export const avplayIsSeeking = () => seekInFlight;
+export const avplayClockMs = () => {
+	if (!isAVPlayAvailable || seekInFlight) return null;
+	try {
+		const ms = webapis.avplay.getCurrentTime();
+		return Number.isFinite(ms) && ms >= 0 ? ms : null;
+	} catch (e) {
+		return null;
+	}
+};
 let queuedSeek = null;
 let activeSeekSettlers = null;
 let pendingOpAfterSeek = null;

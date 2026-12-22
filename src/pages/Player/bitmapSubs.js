@@ -19,12 +19,15 @@ import { subtitleCanvas, subtitleRect, on as onEngine } from '../../state/videoE
 
 let ass = null
 let pgs = null
+let preparingPgs = null
 let gen = 0
 
 export const canDrawAss = () => supportsAssRenderer()
 
 export const stop = () => {
   gen++
+  if (preparingPgs) preparingPgs.dispose()
+  preparingPgs = null
   if (ass) disposeAssRenderer(ass)
   if (pgs) disposePgsRenderer(pgs)
   if (ass || pgs) clearAssCanvas(subtitleCanvas())
@@ -80,12 +83,14 @@ const startInBandPgs = async (canvas, stream, at) => {
     startTime: at,
   })
   if (!source) return null
+  preparingPgs = source
   try {
     if (!(await source.ready)) {
       source.dispose()
       return null
     }
     const { PgsRenderer } = await import('libpgs')
+    if (preparingPgs !== source) return null
     const url = `moonfin-inband-pgs://${++inBandCount}`
     const restore = answerFetch(url, source.readable)
     let r
@@ -106,6 +111,8 @@ const startInBandPgs = async (canvas, stream, at) => {
   } catch (e) {
     source.dispose()
     return null
+  } finally {
+    if (preparingPgs === source) preparingPgs = null
   }
 }
 

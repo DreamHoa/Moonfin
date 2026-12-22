@@ -590,19 +590,49 @@ const avError = (type) => {
 // AVPlay can freeze on a direct stream the set can't keep up with and never report it, so time that sits still this
 // long while playing goes to the player as a stall.
 const STALL_MS = 20000
-const watchStall = (mine) => {
+const watchStall = (mine, embyFile, bufferedSince) => {
   let at = avTime
   let since = Date.now()
+  let sampled = since
+  let seek = avSeekAt
+  let advanced = false
+  let polling = false
   const id = setInterval(() => {
     if (mine !== gen) return clearInterval(id)
-    if (avPaused || ended || avTime !== at || tz.avplayGetState() !== 'PLAYING') {
+    const now = Date.now()
+    // A suspended JS thread gives us no evidence about the player during the gap.
+    const gap = embyFile && (now - sampled > 3000 || now < sampled)
+    sampled = now
+    const blocked = avPaused || ended || tz.avplayIsSeeking() || seek !== avSeekAt || gap ||
+      document.hidden || tz.avplayGetState() !== 'PLAYING'
+    seek = avSeekAt
+    if (blocked || avTime !== at) {
+      if (!blocked && avTime > at) advanced = true
+      polling = false
       at = avTime
-      since = Date.now()
-    } else if (Date.now() - since >= STALL_MS) {
-      clearInterval(id)
-      lastError = { code: null, message: 'stalled' }
-      emit('error', { ...lastError, kind: 'stall' })
+      since = now
+      return
     }
+    const waitedMs = now - since
+    if (embyFile && (polling || waitedMs >= 3000)) {
+      // AVPlay can stop delivering time callbacks. Only fall back if its own clock
+      // also stopped. Never substitute zero for a failed read or roll back a seek.
+      const ms = tz.avplayClockMs()
+      if (ms != null && ms / 1000 > at) {
+        if (!polling) serverLogger.playback('Playback: AVPlay clock advanced without a time callback', { waitedMs })
+        polling = true
+        advanced = true
+        since = now
+        at = avTime = ms / 1000
+        emit('time', avTime)
+        return
+      }
+    }
+    const retryDirect = embyFile && advanced && bufferedSince(since)
+    if (waitedMs < (retryDirect ? 15000 : STALL_MS)) return
+    clearInterval(id)
+    lastError = { code: null, message: 'stalled' }
+    emit('error', { ...lastError, kind: 'stall', ...(retryDirect ? { retryDirect: true } : {}) })
   }, 1000)
   timers.push(id)
 }
@@ -618,14 +648,21 @@ const openAvplay = async (o) => {
   const source = o.mediaSource || {}
   const isHls = url.indexOf('.m3u8') >= 0
   const isTranscode = o.playMethod === 'Transcode'
+  const embyFile = o.serverType === 'emby' && o.playMethod === 'DirectPlay' && !isHls && !o.isLive && !o.hold &&
+    !line.viaServer && !line.offset && (source.MediaStreams || []).some((stream) => stream.Type === 'Video')
   // Opening against a playlist the server hasn't written yet errors out the whole pipeline.
   if (isTranscode && isHls) {
     await tz.waitForHlsManifest(url)
     if (mine !== gen) return
   }
   tz.avplayOpen(url)
+  avTime = o.startSeconds || 0
+  avSeekAt = 0
   applyAvDisplay()
-  const buffering = tz.avplaySetBufferingParams({ bitrate: source.Bitrate })
+  const buffering = tz.avplaySetBufferingParams({
+    bitrate: source.Bitrate,
+    ...(embyFile ? { initialSeconds: 10, resumeSeconds: 8 } : {}),
+  })
   serverLogger.playback('Playback: opening the stream', { playMethod: o.playMethod, hls: isHls, buffering })
   // AVPlay turns some transcode endpoints away with the system User-Agent.
   // shortcut: the wrapper swallows its own errors, so a USERAGENT retry for old firmware can't run
@@ -670,11 +707,13 @@ const openAvplay = async (o) => {
   }
   let lastTrackTry = 0
   let bufferingSince = 0
+  let lastRebuffer = 0
   let bufferingAtMs = 0
   tz.avplaySetListener({
     onbufferingstart: () => {
       if (mine !== gen) return
       bufferingSince = Date.now()
+      if (playIssued && !tz.avplayIsSeeking() && bufferingSince - avSeekAt >= 3000) lastRebuffer = bufferingSince
       bufferingAtMs = Math.round(avTime * 1000)
       emit('buffering', true)
     },
@@ -695,7 +734,8 @@ const openAvplay = async (o) => {
     oncurrentplaytime: (ms) => {
       if (mine !== gen) return
       pausedError = null
-      const streamMs = Number(ms) || 0
+      const streamMs = Number(ms)
+      if (ms == null || !Number.isFinite(streamMs) || streamMs < 0) return
       avTime = streamMs / 1000 + line.offset
       if (!moved && tz.avplayGetState() === 'PLAYING') {
         const advanced = avLastMs != null && streamMs > avLastMs
@@ -762,7 +802,9 @@ const openAvplay = async (o) => {
     avPaused = false
     screen(true)
     serverLogger.playback('Playback: play issued', { state: tz.avplayGetState() })
-    if (!o.isLive && !isTranscode && !line.viaServer) watchStall(mine)
+    if (!o.isLive && !isTranscode && !line.viaServer) {
+      watchStall(mine, embyFile, (since) => lastRebuffer > 0 && (lastRebuffer === bufferingSince || lastRebuffer >= since))
+    }
     later(() => {
       if (mine === gen && !moved && tz.avplayGetState() === 'PLAYING') settle()
     }, SETTLE_MS + 500)
