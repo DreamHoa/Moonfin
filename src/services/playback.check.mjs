@@ -19,7 +19,7 @@ const STUBS = {
       getPlaybackInfo: async (_id, body) => {
         state.profile = body.DeviceProfile
         return { PlaySessionId: 'p' + ++state.plays, MediaSources: [
-          { Id: 'm', LiveStreamId: state.stream, SupportsDirectPlay: true, Container: 'ts', MediaStreams: state.streams || [] }] }
+          { Id: 'm', LiveStreamId: state.stream, SupportsDirectPlay: true, Container: state.container || 'ts', MediaStreams: state.streams || [] }] }
       },
       reportPlaybackStart: report('start'),
       reportPlaybackProgress: report('progress'),
@@ -40,7 +40,7 @@ const STUBS = {
     export const getMimeType = () => 'video/mp2t'
     export const isAudioStreamPlayable = () => true
     export const isVideoAudioPlayable = () => true
-    export const canRenderEmbeddedPgsInBand = () => false
+    export const canRenderEmbeddedPgsInBand = () => !!globalThis.__state.canReadPgs
     export const rendersSubtitleInHost = () => false`,
   'services/storage.js': `export const getFromStorage = async () => null`,
   'services/serverLogger.js': `export const serverLogger = { playback() {} }`,
@@ -160,6 +160,26 @@ state.streams = [{ Type: 'Video', Codec: 'hevc' }]
 await movie()
 await movie({ directRefused: true })
 assert.deepEqual(offered(), ['hevc,h264', 'av1'])
+
+// A capable TV can fall back to the MKV track without losing the native index
+// or the server's sidecar. External tracks never count toward the MKV ordinal.
+state.type = 'emby'
+state.container = 'mkv'
+state.canReadPgs = true
+state.streams = [
+  { Type: 'Video', Index: 0, Codec: 'hevc' },
+  { Type: 'Subtitle', Index: 1, Codec: 'srt', IsExternal: true },
+  { Type: 'Subtitle', Index: 2, Codec: 'srt' },
+  { Type: 'Subtitle', Index: 3, Codec: 'pgssub', DeliveryMethod: 'Embed' },
+]
+const direct = await movie()
+const pgs = direct.subtitleStreams.find((x) => x.index === 3)
+assert.equal(pgs.isEmbeddedNative, true)
+assert.deepEqual(pgs.inBand, { streamUrl: direct.url, ordinal: 1 })
+assert.match(pgs.deliveryUrl, /Stream\.sup/)
+state.canReadPgs = false
+assert.equal((await movie()).subtitleStreams.find((x) => x.index === 3).inBand, null)
+state.container = 'ts'
 
 // Text subtitles come from the server's .js conversion. An Emby-compatible server that sends the file as
 // it is, or can't convert at all, still gets its cues read from the SRT.
