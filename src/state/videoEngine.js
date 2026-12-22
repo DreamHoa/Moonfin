@@ -492,8 +492,7 @@ const applyAvDisplay = () => {
 // on the page, PGS draws on AVPlay's own plane. The silent flag is flipped once so the cue engine
 // starts delivering, and has to end unsilenced or no cue arrives at all.
 const applyNativeSubtitle = (stream, streams, trackInfo) => {
-  const embedded = (streams || []).filter((s) => s.isEmbeddedNative)
-  const at = tzTracks.mapJellyfinTrackToTizen(trackInfo || tz.avplayGetTracks(), embedded, 'TEXT', stream.index)
+  const at = tzTracks.mapJellyfinTrackToTizen(trackInfo || tz.avplayGetTracks(), streams, 'TEXT', stream.index)
   if (at == null) return false
   tz.avplaySelectTrack('TEXT', at)
   tz.avplaySetSilentSubtitle(true)
@@ -1151,11 +1150,17 @@ export const selectNativeSubtitle = (stream, streams) => {
   if (mode !== 'avplay' || !avReady) return false
   clearTimeout(cueTimer)
   emit('cue', '')
-  return applyNativeSubtitle(stream, streams)
+  try {
+    return applyNativeSubtitle(stream, streams)
+  } catch {
+    // A rejected manual pick must reach the same text/bitmap fallback as startup.
+    return false
+  }
 }
 
 // Tizen: no track drawn by AVPlay.
 export const silenceNativeSubtitles = () => {
+  if (pendingTracks) pendingTracks.subApplied = true
   nativeCues = false
   nativeSub = null
   clearTimeout(cueTimer)

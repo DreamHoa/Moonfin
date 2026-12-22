@@ -232,6 +232,10 @@ try {
   asked = served({ 'Stream.js': 500, 'Stream.srt': SRT })
   assert.equal(await subs(), null)
   assert.deepEqual(asked, ['Stream.js'])
+  // An external file needs no extraction when conversion fails.
+  asked = served({ 'Stream.js': 500, 'Stream.srt': SRT })
+  assert.deepEqual((await playback.fetchSubtitleData({ index: 3, isTextBased: true, isExternal: true })).TrackEvents, cue)
+  assert.deepEqual(asked, ['Stream.js', 'Stream.srt'])
   // A proxy's 502 or a 501 for the .js conversion still leaves the file itself.
   asked = served({ 'Stream.js': 502, 'Stream.srt': SRT })
   assert.deepEqual((await subs()).TrackEvents, cue)

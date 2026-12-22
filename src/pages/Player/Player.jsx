@@ -1822,7 +1822,7 @@ export default function Player(props) {
     const data = await trackFetch(playback.fetchSubtitleData(stream))
     // A burned-in track isn't drawn here as well, even when a stopped ASS load falls back to cues.
     if (my.subIndex !== index || gen !== my.cueGen || my.burnIn === index) return
-    my.cues = data && data.TrackEvents ? data.TrackEvents.slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks) : null
+    my.cues = Array.isArray(data?.TrackEvents) && data.TrackEvents.length ? data.TrackEvents.slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks) : null
     if (!my.cues) {
       if (drawFromFile(stream)) return
       serverLogger.error(serverLogger.LOG_CATEGORIES.PLAYBACK, 'Subtitle: fetching text track failed', { stream: describeSubtitleStream(stream) })
@@ -1831,15 +1831,14 @@ export default function Player(props) {
     }
   }
   // A server that can't take text tracks out of the file, like Remux with a remote source, leaves AVPlay to draw them
-  // from the file it's playing. That goes for every text track in the file from then on.
+  // from the file it's playing. Remember only a track AVPlay actually accepted.
   function drawFromFile(stream) {
-    const inFile = (x) => x.isTextBased && !x.isBurnIn && !x.isExternal && x.deliveryMethod !== 'External'
+    const direct = my.info.playMethod === playback.PlayMethod.DirectPlay
+    const inFile = (x) => x.isTextBased && !x.isBurnIn && !x.isExternal && (direct || x.deliveryMethod !== 'External')
     if (!engine.usesAvplay() || my.info.playMethod === playback.PlayMethod.Transcode || !inFile(stream)) return false
     const streams = my.info.subtitleStreams
-    streams.forEach((x) => {
-      if (inFile(x)) x.isEmbeddedNative = true
-    })
     if (!engine.selectNativeSubtitle(stream, streams)) return false
+    stream.isEmbeddedNative = true
     my.nativeSub = true
     serverLogger.playback("Subtitle: the server couldn't send the track, so AVPlay draws it from the file", { stream: describeSubtitleStream(stream) })
     return true

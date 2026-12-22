@@ -13,6 +13,10 @@ export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jel
 	if (tracks.length === 0) return null;
 
 	let streams = Array.isArray(jellyfinStreams) ? jellyfinStreams : [];
+	// Extraction over the API doesn't remove a track from the original file.
+	// Only sidecars sit outside AVPlay's physical subtitle order.
+	if (type === 'TEXT') streams = streams.filter((s) => !s.isExternal);
+	if (type === 'TEXT' && tracks.length === TIZEN_TEXT_TRACK_LIMIT) streams = streams.slice(0, TIZEN_TEXT_TRACK_LIMIT);
 	if (streams.length !== tracks.length) {
 		const hidden = type === 'AUDIO' ? HIDDEN_AUDIO_CODECS : HIDDEN_TEXT_CODECS;
 		const isHidden = (s) => hidden.includes((s.codec || '').toLowerCase());
@@ -24,9 +28,8 @@ export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jel
 			? withTarget
 			: withTarget.filter((s) => !isHidden(s));
 	}
-	if (type === 'TEXT') {
-		streams = streams.slice(0, TIZEN_TEXT_TRACK_LIMIT);
-	}
+	// With an unexplained omission, let the app render the requested track.
+	if (type === 'TEXT' && streams.length !== tracks.length) return null;
 
 	const pos = streams.findIndex((s) => s.index === jellyfinIndex);
 	if (pos < 0 || pos >= tracks.length) return null;

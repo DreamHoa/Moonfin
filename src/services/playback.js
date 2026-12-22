@@ -1181,8 +1181,8 @@ export const fetchSubtitleData = async (subtitleStream) => {
 				const cues = cuesOf(text);
 				if (cues) return cues;
 			}
-			if (parsed?.TrackEvents?.length) return parsed;
-		} else if (response.status === 500) {
+			if (Array.isArray(parsed?.TrackEvents) && parsed.TrackEvents.length) return parsed;
+		} else if (response.status === 500 && !subtitleStream.isExternal) {
 			// The server tried and failed to extract the track, and asking again in another format would only repeat that.
 			throw new Error(`Failed to fetch subtitles: ${response.status}`);
 		}

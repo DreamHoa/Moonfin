@@ -57,4 +57,13 @@ const text = [
 ]
 assert.equal(mapJellyfinTrackToTizen(tracks, text, 'TEXT', 6), 3)
 assert.equal(mapJellyfinTrackToTizen([], text, 'TEXT', 6), null)
+const mixed = [
+  { index: 7, codec: 'srt', isExternal: true },
+  { index: 8, codec: 'ass', deliveryMethod: 'External', isEmbeddedNative: false },
+  { index: 9, codec: 'subrip', isEmbeddedNative: true },
+]
+const two = [...tracks, { type: 'TEXT', index: 5 }]
+assert.equal(mapJellyfinTrackToTizen(two, mixed, 'TEXT', 9), 5)
+assert.equal(mapJellyfinTrackToTizen(two, mixed, 'TEXT', 7), null)
+assert.equal(mapJellyfinTrackToTizen(tracks, mixed, 'TEXT', 8), null)
 console.log('trackUtils ok')
