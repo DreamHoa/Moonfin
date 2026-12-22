@@ -58,6 +58,7 @@ const MAX_CUES_PER_BATCH = 64;
 const READ_CONCURRENCY = 4;
 const POLL_INTERVAL_MS = 100;
 const FETCH_ATTEMPTS = 3;
+const FETCH_TIMEOUT_MS = 8000;
 const RETRY_DELAY_MS = 500;
 // How far the cursor can fall behind the playhead before it counts as a seek forward.
 const FORWARD_JUMP_MS = 5000;
@@ -345,6 +346,13 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 	let compressionAlgorithm = null;
 	let compressionSettings = null;
 	const clusterDataOffsets = new Map();
+	const pending = new Set();
+	const dispose = () => {
+		disposed = true;
+		for (const cancel of pending) cancel();
+		clusterDataOffsets.clear();
+		cues = [];
+	};
 
 	const cueMs = (index) => cues[index].time * timestampScale;
 
@@ -353,26 +361,41 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 		if (response.body) response.body.cancel().catch(() => {});
 	};
 
-	const fetchRange = async (start, end) => {
-		for (let attempt = 1; ; attempt++) {
-			let response;
-			try {
-				response = await fetch(streamUrl, {headers: {Range: `bytes=${start}-${end}`}});
-			} catch (err) {
-				if (attempt >= FETCH_ATTEMPTS || disposed) throw err;
-				await delay(RETRY_DELAY_MS);
-				continue;
-			}
-			if (response.status === 206) return new Uint8Array(await response.arrayBuffer());
+	// The native player reads this same URL. Keep concurrent subtitle ranges out of
+	// the TV's HTTP cache and bound the body read as well as the response headers.
+	const readRange = async (start, end, signal) => {
+		const response = await fetch(streamUrl, {headers: {Range: `bytes=${start}-${end}`}, cache: 'no-store', signal});
+		if (disposed || signal?.aborted || response.status !== 206) {
 			discard(response);
-			if (response.status >= 500 && attempt < FETCH_ATTEMPTS && !disposed) {
-				await delay(RETRY_DELAY_MS);
-				continue;
-			}
-			// A server that ignores Range answers 200 with the whole file, which would make
-			// every offset below wrong, so treat that as a hard failure.
-			throw new Error(`range request not honored: ${response.status}`);
+			throw Object.assign(new Error(`range request not honored: ${response.status}`), {status: response.status});
 		}
+		return new Uint8Array(await response.arrayBuffer());
+	};
+
+	const fetchRange = async (start, end) => {
+		for (let attempt = 1; !disposed; attempt++) {
+			const controller = typeof AbortController === 'undefined' ? null : new AbortController();
+			let cancel;
+			const deadline = new Promise((_, reject) => {
+				cancel = () => {
+					reject(new Error(disposed ? 'PGS source disposed' : 'PGS range timed out'));
+					controller?.abort();
+				};
+			});
+			pending.add(cancel);
+			const timer = setTimeout(cancel, FETCH_TIMEOUT_MS);
+			try {
+				return await Promise.race([readRange(start, end, controller?.signal), deadline]);
+			} catch (err) {
+				// A 200 is the whole file. Only retry transport failures and 5xx.
+				if (disposed || err.status < 500 || attempt >= FETCH_ATTEMPTS) throw err;
+			} finally {
+				clearTimeout(timer);
+				pending.delete(cancel);
+			}
+			await delay(RETRY_DELAY_MS);
+		}
+		throw new Error('PGS source disposed');
 	};
 
 	const readCues = async (offset) => {
@@ -486,7 +509,9 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 		if (!batch.length) return null;
 		const frames = [];
 		for (let i = 0; i < batch.length; i += READ_CONCURRENCY) {
+			if (disposed) return null;
 			const reads = batch.slice(i, i + READ_CONCURRENCY).map((cue) => readAccessUnit(cue).then(toSupFrames).catch((err) => {
+				if (disposed) return [];
 				// Skipping one subtitle beats erroring the stream, which stops libpgs for the rest of playback.
 				console.warn('[PgsRenderer] Skipped an in-band subtitle:', err);
 				return [];
@@ -550,9 +575,7 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 		pull(controller) {
 			return pullOnce(controller);
 		},
-		cancel() {
-			disposed = true;
-		}
+		cancel: dispose
 	});
 
 	return {
@@ -562,10 +585,6 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 		needsRestart(timeSeconds) {
 			return timeSeconds * 1000 < servedFromMs - RESTART_TOLERANCE_MS;
 		},
-		dispose() {
-			disposed = true;
-			clusterDataOffsets.clear();
-			cues = [];
-		}
+		dispose
 	};
 };
