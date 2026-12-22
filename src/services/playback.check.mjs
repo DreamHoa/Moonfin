@@ -57,11 +57,11 @@ registerHooks({
   resolve(spec, ctx, next) {
     if (spec.startsWith('.') && !/\.(m?js|json)$/.test(spec)) spec += '.js'
     const url = spec.startsWith('.') ? new URL(spec, ctx.parentURL).href : ''
-    if (url && STUBS[fileURLToPath(url).slice(src.length + 1)]) return { url, shortCircuit: true }
+    if (url && STUBS[fileURLToPath(url).slice(src.length + 1).replaceAll('\\', '/')]) return { url, shortCircuit: true }
     return next(spec, ctx)
   },
   load(url, ctx, next) {
-    const rel = url.startsWith('file:') ? fileURLToPath(url).slice(src.length + 1) : ''
+    const rel = url.startsWith('file:') ? fileURLToPath(url).slice(src.length + 1).replaceAll('\\', '/') : ''
     if (STUBS[rel]) return { format: 'module', shortCircuit: true, source: STUBS[rel] }
     return next(url, ctx)
   },
