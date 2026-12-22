@@ -1,5 +1,15 @@
 // A sidecar SRT, WebVTT or ASS file as the timed lines the subtitle overlay draws, for servers that hand out the file as it is.
 
+// Some Emby servers label a UTF-16 sidecar as UTF-8 even on the JSON
+// endpoint. Response.text() irreversibly loses those characters.
+export const readSubtitleText = async (response) => {
+	if (typeof TextDecoder === 'undefined' || !response.arrayBuffer) return response.text();
+	const bytes = new Uint8Array(await response.arrayBuffer());
+	const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le'
+		: bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'utf-8';
+	return new TextDecoder(encoding).decode(bytes);
+};
+
 const TIMING = /(\d+:)?(\d{1,2}):(\d{2})[,.](\d{1,3})\s*-->\s*(\d+:)?(\d{1,2}):(\d{2})[,.](\d{1,3})/;
 
 const ticks = (hours, minutes, secs, fraction) =>

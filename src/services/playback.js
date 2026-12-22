@@ -14,7 +14,7 @@ import {loadShellBridge} from './shellBridge';
 import {linkBitrate} from './linkBitrate';
 import {canRetryWithoutMediaSourceId, isStreamlessStaticSource, isUnprobedPlaceholder, probedSources} from '../utils/placeholderSource';
 import {withPlexToken} from '../utils/plexUrls';
-import {parseSubtitleText} from '../utils/subtitleText';
+import {parseSubtitleText, readSubtitleText} from '../utils/subtitleText';
 import {corsFreeFetch} from './secureFetch';
 import {isTizen} from '../platform';
 import {siloEndedOnServer} from './siloPlayback';
@@ -838,6 +838,25 @@ export const getPlaybackInfo = async (itemId, options = {}) => {
 
 	let playMethod = determinePlayMethod(mediaSource, capabilities, options, passthroughSettings);
 
+	// Emby may keep naming the TrueHD default after accepting a compatible
+	// alternate, and offer no transcode. BU8000 omits TrueHD from AVPlay but
+	// exposes the AC3/EAC3 tracks. Check the chosen audio without overriding
+	// the file's real default, the video checks or an explicit direct refusal.
+	if (playMethod === PlayMethod.Transcode && isEmby && isTizen() && !isLiveTV &&
+		enableDirectPlay && mediaSource.SupportsDirectPlay && mediaSource.SupportsTranscoding === false &&
+		!mediaSource.TranscodingUrl && isMatroskaContainer(mediaSource.Container) && audioStreamIndex != null) {
+		const audioAt = (index) => mediaSource.MediaStreams?.find((s) => s.Type === 'Audio' && s.Index === index);
+		const original = audioAt(mediaSource.DefaultAudioStreamIndex);
+		const chosen = audioAt(audioStreamIndex);
+		if (original?.Codec?.toLowerCase() === 'truehd' &&
+			['eac3', 'ac3'].includes(chosen?.Codec?.toLowerCase()) && playableAudio(chosen)) {
+			const candidate = {...mediaSource, DefaultAudioStreamIndex: audioStreamIndex};
+			if (determinePlayMethod(candidate, capabilities, options, passthroughSettings) === PlayMethod.DirectPlay) {
+				playMethod = PlayMethod.DirectPlay;
+			}
+		}
+	}
+
 	// A preferred subtitle the server picked on its own that turns out to be a bitmap track on a transcode
 	// would be burned in, which is far too slow for a source the user never asked to re-encode. It's asked
 	// again without it, so PGS still draws here from its .sup address. Plex can't hand out a bitmap track,
@@ -1160,7 +1179,7 @@ export const fetchSubtitleData = async (subtitleStream) => {
 		try {
 			const response = await corsFreeFetch(subtitleStream.deliveryUrl);
 			if (!response.ok) throw new Error(`Failed to fetch subtitles: ${response.status}`);
-			return {TrackEvents: parseSubtitleText(await response.text())};
+			return {TrackEvents: parseSubtitleText(await readSubtitleText(response))};
 		} catch (err) {
 			console.error('[Playback] Failed to fetch subtitle data:', err);
 			return null;
@@ -1179,7 +1198,7 @@ export const fetchSubtitleData = async (subtitleStream) => {
 		const response = await fetch(`${base}/Stream.js?${auth}`);
 		let parsed = null;
 		if (response.ok) {
-			const text = await response.text();
+			const text = await readSubtitleText(response);
 			try {
 				parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
 			} catch {
@@ -1194,7 +1213,7 @@ export const fetchSubtitleData = async (subtitleStream) => {
 		}
 		// A server that can't convert to .js at all may still serve the file itself.
 		const file = await fetch(`${base}/Stream.srt?${auth}`);
-		const cues = file.ok ? cuesOf(await file.text()) : null;
+		const cues = file.ok ? cuesOf(await readSubtitleText(file)) : null;
 		// A .js with an empty cue list is kept when the file has none either.
 		if (!cues && Array.isArray(parsed?.TrackEvents)) return parsed;
 		if (!cues) {

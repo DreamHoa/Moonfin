@@ -19,7 +19,7 @@ const STUBS = {
       getPlaybackInfo: async (_id, body) => {
         state.profile = body.DeviceProfile
         return { PlaySessionId: 'p' + ++state.plays, MediaSources: [
-          { Id: 'm', LiveStreamId: state.stream, SupportsDirectPlay: true, Container: state.container || 'ts', MediaStreams: state.streams || [] }] }
+          { Id: 'm', LiveStreamId: state.stream, SupportsDirectPlay: true, Container: state.container || 'ts', MediaStreams: state.streams || [], ...state.source }] }
       },
       reportPlaybackStart: report('start'),
       reportPlaybackProgress: report('progress'),
@@ -36,10 +36,10 @@ const STUBS = {
     export const getAuthHeaderFor = () => ''`,
   'services/deviceProfile.js': `export const getDeviceProfile = async () => ({})
     export const getDeviceCapabilities = async () => ({})`,
-  'services/video.js': `export const getPlayMethod = () => 'DirectPlay'
+  'services/video.js': `export const getPlayMethod = (s) => s.DefaultAudioStreamIndex === 1 ? 'Transcode' : 'DirectPlay'
     export const getMimeType = () => 'video/mp2t'
     export const isAudioStreamPlayable = () => true
-    export const isVideoAudioPlayable = () => true
+    export const isVideoAudioPlayable = (s) => s?.Codec !== 'truehd'
     export const canRenderEmbeddedPgsInBand = () => !!globalThis.__state.canReadPgs
     export const rendersSubtitleInHost = () => false`,
   'services/storage.js': `export const getFromStorage = async () => null`,
@@ -163,6 +163,7 @@ assert.deepEqual(offered(), ['hevc,h264', 'av1'])
 
 // A capable TV can fall back to the MKV track without losing the native index
 // or the server's sidecar. External tracks never count toward the MKV ordinal.
+await playback.reportStop(0)
 state.type = 'emby'
 state.container = 'mkv'
 state.canReadPgs = true
@@ -182,6 +183,19 @@ state.streams[2].DeliveryMethod = 'External'
 const tizenSubs = (await movie()).subtitleStreams
 assert.equal(tizenSubs[0].isEmbeddedNative, false)
 assert.equal(tizenSubs[1].isEmbeddedNative, true)
+state.source = {
+  DefaultAudioStreamIndex: 1, SupportsTranscoding: false, MediaStreams: [
+    { Type: 'Video', Index: 0, Codec: 'hevc' },
+    { Type: 'Audio', Index: 1, Language: 'eng', Codec: 'truehd', Channels: 8 },
+    { Type: 'Audio', Index: 2, Language: 'eng', Codec: 'eac3', Channels: 6 },
+  ],
+}
+const alt = await movie()
+assert.equal(alt.playMethod, 'DirectPlay')
+assert.equal(alt.selectedAudioStreamIndex, 2)
+assert.equal(alt.defaultAudioStreamIndex, 1)
+await assert.rejects(movie({ directRefused: true }), /No playback URL/)
+delete state.source
 state.tizen = false
 assert.match(pgs.deliveryUrl, /Stream\.sup/)
 state.canReadPgs = false
@@ -214,6 +228,13 @@ assert.deepEqual(asked, ['Stream.js'])
 asked = served({ 'Stream.js': SRT })
 assert.deepEqual((await subs()).TrackEvents, cue)
 assert.deepEqual(asked, ['Stream.js'])
+// Captured response format on BU8000: text/srt; charset=utf-8, with a UTF-16 BOM.
+for (const bigEndian of [false, true]) {
+  const data = Buffer.from('\uFEFF' + SRT.replace('Hello', '中文字幕'), 'utf16le')
+  if (bigEndian) data.swap16()
+  globalThis.fetch = async () => new Response(data, { headers: { 'Content-Type': 'text/srt; charset=utf-8' } })
+  assert.deepEqual((await subs()).TrackEvents, [{ ...cue[0], Text: '中文字幕' }])
+}
 asked = served({ 'Stream.srt': SRT })
 assert.deepEqual((await subs()).TrackEvents, cue)
 assert.deepEqual(asked, ['Stream.js', 'Stream.srt'])
