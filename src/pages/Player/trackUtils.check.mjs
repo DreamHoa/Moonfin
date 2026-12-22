@@ -66,4 +66,10 @@ const two = [...tracks, { type: 'TEXT', index: 5 }]
 assert.equal(mapJellyfinTrackToTizen(two, mixed, 'TEXT', 9), 5)
 assert.equal(mapJellyfinTrackToTizen(two, mixed, 'TEXT', 7), null)
 assert.equal(mapJellyfinTrackToTizen(tracks, mixed, 'TEXT', 8), null)
+const plain = [{ type: 'TEXT', index: 2, extra_info: JSON.stringify({ fourCC: 'text/plain' }) }]
+const bu8000 = [{ index: 2, codec: 'ass' }, { index: 3, codec: 'subrip' }, { index: 4, codec: 'ass' }]
+assert.equal(mapJellyfinTrackToTizen(plain, bu8000, 'TEXT', 3), 2)
+assert.equal(mapJellyfinTrackToTizen(plain, bu8000, 'TEXT', 2), null)
+assert.equal(mapJellyfinTrackToTizen(plain, [...bu8000, { index: 5, codec: 'srt' }], 'TEXT', 3), null)
+assert.equal(mapJellyfinTrackToTizen([{ ...plain[0], extra_info: '{' }], bu8000, 'TEXT', 3), null)
 console.log('trackUtils ok')

@@ -8,6 +8,17 @@ const HIDDEN_AUDIO_CODECS = [...DTS_FAMILY_CODECS, 'truehd', 'mlp'];
 const HIDDEN_TEXT_CODECS = [...PGS_SUBTITLE_CODECS, ...BURN_IN_SUBTITLE_CODECS, 'vobsub'];
 const TIZEN_TEXT_TRACK_LIMIT = 30;
 
+// On the BU8000 a file with ASS, SubRip, ASS exposed just one text/plain
+// track. Don't assume this of firmware that omits the codec or exposes ASS.
+const plainTextTrack = (track) => {
+	try {
+		const info = typeof track.extra_info === 'string' ? JSON.parse(track.extra_info) : track.extra_info;
+		return info?.fourCC?.toLowerCase() === 'text/plain';
+	} catch {
+		return false;
+	}
+};
+
 export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jellyfinIndex) => {
 	const tracks = (Array.isArray(avplayTracks) ? avplayTracks : []).filter((t) => t.type === type);
 	if (tracks.length === 0) return null;
@@ -27,6 +38,12 @@ export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jel
 		streams = withTarget.length === tracks.length
 			? withTarget
 			: withTarget.filter((s) => !isHidden(s));
+	}
+	if (type === 'TEXT' && streams.length > tracks.length && tracks.every(plainTextTrack)) {
+		const plain = streams.filter((s) => !['ass', 'ssa'].includes((s.codec || '').toLowerCase()));
+		if (plain.length === tracks.length && plain.every((s) => ['srt', 'subrip'].includes((s.codec || '').toLowerCase()))) {
+			streams = plain;
+		}
 	}
 	// With an unexplained omission, let the app render the requested track.
 	if (type === 'TEXT' && streams.length !== tracks.length) return null;

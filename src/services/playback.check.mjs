@@ -51,7 +51,7 @@ const STUBS = {
   'services/secureFetch.js': `export const corsFreeFetch = async () => null`,
   'services/siloSession.js': `export const siloServerKey = (u) => u`,
   'services/siloPlayback.js': `export const siloEndedOnServer = () => new Error('ended')`,
-  'platform.js': `export const isTizen = () => false`,
+  'platform.js': `export const isTizen = () => !!globalThis.__state.tizen`,
 }
 registerHooks({
   resolve(spec, ctx, next) {
@@ -176,6 +176,13 @@ const direct = await movie()
 const pgs = direct.subtitleStreams.find((x) => x.index === 3)
 assert.equal(pgs.isEmbeddedNative, true)
 assert.deepEqual(pgs.inBand, { streamUrl: direct.url, ordinal: 1 })
+assert.equal(direct.subtitleStreams[1].isEmbeddedNative, false)
+state.tizen = true
+state.streams[2].DeliveryMethod = 'External'
+const tizenSubs = (await movie()).subtitleStreams
+assert.equal(tizenSubs[0].isEmbeddedNative, false)
+assert.equal(tizenSubs[1].isEmbeddedNative, true)
+state.tizen = false
 assert.match(pgs.deliveryUrl, /Stream\.sup/)
 state.canReadPgs = false
 assert.equal((await movie()).subtitleStreams.find((x) => x.index === 3).inBand, null)
