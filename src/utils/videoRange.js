@@ -3,7 +3,15 @@ const normalizeToken = (value) => String(value || '').toUpperCase().replace(/[^A
 const rangeToken = (videoStream) => {
 	const raw = [videoStream.VideoRangeType, videoStream.ExtendedVideoType, videoStream.VideoRange]
 		.find((value) => typeof value === 'string' && value.trim() !== '') || '';
-	return normalizeToken(raw.replace(/\+/g, 'PLUS'));
+	const token = normalizeToken(raw.replace(/\+/g, 'PLUS'));
+	// Older Emby reports SDR even for Main 10 PQ/BT.2020. These fields establish HDR,
+	// not a specific Dolby profile or the TV's current output mode. Keep explicit types.
+	if ((!token || token === 'SDR') && !videoStream.VideoRangeType && !videoStream.ExtendedVideoType &&
+		normalizeToken(videoStream.ColorTransfer) === 'SMPTE2084' &&
+		normalizeToken(videoStream.ColorPrimaries) === 'BT2020' &&
+		normalizeToken(videoStream.ColorSpace) === 'BT2020NC' &&
+		(videoStream.BitDepth === 10 || normalizeToken(videoStream.PixelFormat) === 'YUV420P10LE')) return 'HDR';
+	return token;
 };
 
 // The HDR format a stream carries, from whichever range field the server filled in. Emby types it
@@ -94,6 +102,28 @@ export const videoRangeBadges = (videoStream) => {
 
 const findVideoStream = (mediaSource) =>
 	(mediaSource?.MediaStreams || []).find((s) => s.Type === 'Video') || null;
+
+// Only opt into a known SDR encode. Unknown color metadata or a different cut
+// is not a safe alternative, especially when resuming part way through.
+export const embySdrVersion = (sources) => {
+	if (!sources || sources.length < 2 || !isHdrVideoStream(findVideoStream(sources[0]))) return 0;
+	const duration = sources[0].RunTimeTicks;
+	if (!(duration > 0)) return 0;
+	let chosen = 0;
+	let width = 0;
+	sources.forEach((source, i) => {
+		const v = findVideoStream(source);
+		if (!i || !source.Id || !v || source.Type === 'Placeholder' || !(source.RunTimeTicks > 0) ||
+			Math.abs(source.RunTimeTicks - duration) > 20000000 || !['h264', 'hevc'].includes(v.Codec) ||
+			rangeToken(v) !== 'SDR' || normalizeToken(v.ColorPrimaries) !== 'BT709' ||
+			(v.ColorTransfer && normalizeToken(v.ColorTransfer) !== 'BT709')) return;
+		if (v.Width > width) {
+			width = v.Width;
+			chosen = i;
+		}
+	});
+	return chosen;
+};
 
 const VIDEO_CODEC_ALIASES = {h265: 'hevc', avc: 'h264', dvhe: 'hevc', dvh1: 'hevc'};
 const sameVideoCodec = (a, b) => (VIDEO_CODEC_ALIASES[a] || a) === (VIDEO_CODEC_ALIASES[b] || b);

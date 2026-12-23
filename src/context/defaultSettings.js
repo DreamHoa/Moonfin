@@ -3,6 +3,9 @@ import {DEFAULT_HOME_ROWS} from '../utils/homeLayout';
 
 export const defaultSettings = {
 	preferTranscode: false,
+	recoverSlowDirect: true,
+	embyMkvRequestMode: 'three',
+	preferEmbySdr: false,
 	forceDirectPlay: false,
 	experimentalTruehd: false,
 	maxBitrate: 0,

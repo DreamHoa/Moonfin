@@ -1,4 +1,5 @@
 import $L from '../../services/i18n.js';
+import {hasPlaybackJournal} from '../../state/playbackJournal.js';
 import {isSignInPinEnabled} from '../../utils/signInPin.js';
 import {isTrickplayOn} from '../../utils/trickplayLayout.js';
 import {mediaPreviewMode, mediaPreviewSettings} from '../../utils/mediaPreviewMode.js';
@@ -1081,6 +1082,23 @@ export const SETTINGS_SCHEMA = [
 					{kind: KIND.OPTION, key: 'maxVideoResolution', label: () => $L('Max Resolution'), desc: () => $L('Limit the maximum resolution the player will request. Higher-resolution content will be transcoded down.'), options: getMaxResolutionOptions, fallback: () => $L('Auto'), icon: 'high_quality'},
 					{kind: KIND.TOGGLE, key: 'liveTvSkipGuide', label: () => $L('Skip TV Guide'), desc: () => $L('Open the first available live channel directly from library selection'), icon: 'live_tv'},
 					{kind: KIND.SECTION, id: 'decodingRendering', label: () => $L('Decoding & Rendering')},
+					{kind: KIND.TOGGLE, key: 'recoverSlowDirect', label: () => $L('Recover slow direct play'), desc: () => $L('Reopen an Emby file once if playback stays slow and bandwidth is low.'), icon: 'network_check', when: () => hasPlaybackJournal},
+					{
+						kind: KIND.OPTION,
+						key: 'embyMkvRequestMode',
+						label: () => $L('Emby MKV request mode'),
+						desc: () => $L('Applies on the next direct play. Prefetch may slow seeking. The TV decides how many connections to use.'),
+						options: () => [
+							{value: 'three', label: $L('One connection, 3 requests (default)')},
+							{value: 'split', label: $L('Two connections, 2 + 1 requests')},
+							{value: 'two', label: $L('One connection, 2 requests')},
+							{value: 'native', label: $L('Original request (no prefetch)')}
+						],
+						fallback: () => $L('Original request (no prefetch)'),
+						icon: 'network_check',
+						when: () => hasPlaybackJournal
+					},
+					{kind: KIND.TOGGLE, key: 'preferEmbySdr', label: () => $L('Prefer SDR versions'), desc: () => $L('For HDR color issues, prefer an existing SDR version on Emby. Manual choices take priority.'), icon: 'tv', when: () => hasPlaybackJournal},
 					{kind: KIND.TOGGLE, key: 'preferTranscode', label: () => $L('Prefer Transcoding'), desc: () => $L('Request transcoded streams when available'), icon: 'transform'},
 					{kind: KIND.TOGGLE, key: 'forceDirectPlay', label: () => $L('Force Direct Play'), desc: () => $L('Skip codec checks and always attempt DirectPlay (debug)'), icon: 'play_arrow'},
 					{kind: KIND.TOGGLE, key: 'xboxNativePlayer', label: () => $L('Console Video Player'), desc: () => $L("Play video through the console's own player for HEVC, 4K and HDR. Turn off to use the built-in web player. Takes effect on the next playback"), icon: 'play_circle', when: (ctx) => ctx.isXbox},
@@ -1488,6 +1506,7 @@ export const SETTINGS_SCHEMA = [
 				description: () => $L('App version, legal information, and credits'),
 				rows: [
 					{kind: KIND.CUSTOM, id: 'aboutHeader', render: 'aboutHeader'},
+					{kind: KIND.NAV, id: 'playbackJournal', label: () => $L('Local Playback Log'), desc: () => $L('Review playback on this TV, disable recording or clear the log.'), icon: 'troubleshoot', when: () => hasPlaybackJournal, action: (ctx) => ctx.actions.openPlaybackJournal()},
 					{kind: KIND.SECTION, id: 'appInfo', label: () => $L('APP INFO')},
 					{kind: KIND.INFO, id: 'appVersion', label: () => $L('Version'), value: () => process.env.REACT_APP_VERSION || '0.0.0', icon: 'info_outline', onSelect: (ctx) => ctx.actions.pressVersion()},
 					{

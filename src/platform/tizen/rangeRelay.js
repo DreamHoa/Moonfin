@@ -1,0 +1,66 @@
+import workerSource from './rangeWorker.js?raw'
+import { seekReader } from './seekReader.js'
+
+// Only opt in when the TV can provide a private local socket. Unsupported
+// firmware, a failed bind or a slow worker should leave native playback alone.
+export function startRangeRelay(source, size, failed, mode) {
+  if (!window.tizentvwasm || !Number.isSafeInteger(size) || size <= 0 || !/^https?:\/\//i.test(source)) return null
+  let worker, url
+  try {
+    url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }))
+    worker = new Worker(url)
+  } catch {
+    return null
+  } finally {
+    if (url) URL.revokeObjectURL(url)
+  }
+  return new Promise(resolve => {
+    const reader = seekReader(source, size)
+    let ready = false, closed = false, armed
+    // seekTo can block the network loader until AVPlay receives the first
+    // bytes. Wait for the worker to own them before entering native code.
+    async function seek(ms, jump) {
+      const prefix = await reader.load(ms)
+      if (!prefix || closed) return false
+      try {
+        const accepted = await new Promise(ok => {
+          const deadline = setTimeout(() => ok(false), 500)
+          armed = value => { clearTimeout(deadline); ok(value) }
+          worker.postMessage({ prefix }, [prefix.bytes.buffer])
+        })
+        if (!accepted || closed) return false
+        await jump(prefix.aim)
+        return true
+      } catch {
+        return false
+      } finally {
+        armed = null
+        if (!closed) worker.postMessage('clear')
+      }
+    }
+    const close = () => {
+      closed = true
+      reader.cancel()
+      armed?.(false)
+      clearTimeout(timer)
+      worker.onmessage = worker.onerror = null
+      worker.postMessage(null)
+      setTimeout(() => worker.terminate(), 250)
+    }
+    const error = () => {
+      if (ready) return failed()
+      close()
+      resolve(null)
+    }
+    const timer = setTimeout(error, 1500)
+    worker.onerror = error
+    worker.onmessage = ({ data }) => {
+      if (data === 'armed') return armed?.(true)
+      if (!data) return error()
+      clearTimeout(timer)
+      ready = true
+      resolve({ url: data, close, seek })
+    }
+    worker.postMessage({ source, size, mode })
+  })
+}

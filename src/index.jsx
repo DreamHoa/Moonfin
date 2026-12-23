@@ -1,6 +1,7 @@
 import './polyfills.js'
 import './fetchFix.js'
 import { Config, ElementNode, activeElement, createRenderer, loadFonts, registerDefaultShaders } from '@solidtv/solid'
+import { journal } from './state/playbackJournal.js'
 import { WebGlRenderer, SdfTextRenderer } from '@solidtv/renderer/webgl'
 import { CanvasTextRenderer } from '@solidtv/renderer/canvas'
 import { FONTS, fontOnDemand, rendererFonts, themeFonts } from './ui/fonts.js'
@@ -187,6 +188,11 @@ const boot = async () => {
 
   // A handle for DevTools, tools/cdp.mjs and the component lab.
   window.__moonfin = { getActivePage, getStore, auth, router, renderer, activeElement }
+  if (journal) {
+    window.__moonfin.readPlaybackLog = journal.read
+    journal.lifecycle('launch')
+    document.addEventListener('visibilitychange', () => journal.lifecycle(document.hidden ? 'hidden' : 'visible'))
+  }
 
   render(() => <App />)
 

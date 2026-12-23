@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path'
 
 const src = join(dirname(fileURLToPath(import.meta.url)), '..')
 const STUBS = {
+  'platform/tizen/rangeRelay.js': `export const startRangeRelay = (...args) => globalThis.__relay(...args)`,
   'platform.js': `export const getPlatform = () => globalThis.__platform
     export const isVega = () => !!globalThis.__vega`,
   'services/video.js': `const log = (globalThis.__svc = [])
@@ -128,13 +129,74 @@ const makeAvplay = ({ failPrepare = false, tracks, current } = {}) => {
 
 const engine = await import('./videoEngine.js')
 const events = []
-for (const name of ['playing', 'paused', 'time', 'error', 'cue', 'subFallback', 'audioMismatch', 'serverSeek', 'duration', 'held']) {
+for (const name of ['playing', 'paused', 'time', 'error', 'cue', 'subFallback', 'audioMismatch', 'serverSeek', 'duration', 'held', 'slowDirect']) {
   engine.on(name, (d) => events.push([name, d]))
 }
 const named = (n) => events.filter((e) => e[0] === n)
 
 // Tizen: direct play with a picked audio track and an embedded text subtitle.
 globalThis.__platform = 'tizen'
+{
+  let starts = 0, closes = 0, target
+  const opts = { url: 'https://example.invalid/file', serverType: 'emby', playMethod: 'DirectPlay',
+    mediaSource: { Container: 'mkv', Size: 80000000, MediaStreams: [{ Type: 'Video' }] },
+    rangeMode: 'three', rangeSeek: at => { target = at } }
+  const modes = []
+  globalThis.__relay = (_url, _size, _failed, mode) => {
+    modes.push(mode)
+    starts++
+    return { url: 'http://127.0.0.1:12345/local', close: () => closes++,
+      seek: async (ms, jump) => {
+        if (ms < 2000) return false
+        await jump(ms - 1)
+        return true
+      } }
+  }
+  const av = makeAvplay()
+  globalThis.webapis = { avplay: av }
+  for (const changes of [{ rangeMode: 'native' }, { rangeMode: 'unknown' }, { rangeSeek: null },
+    { isLive: true }, { hold: true }, { serverType: 'jellyfin' },
+    { playMethod: 'DirectStream' }, { nativeSub: { stream: {}, streams: [] } },
+    { mediaSource: { ...opts.mediaSource, Container: 'mp4' } }]) {
+    await engine.open({ ...opts, ...changes })
+    assert.equal(av.calls.filter(c => c[0] === 'open').at(-1)[1], opts.url)
+    await engine.stop()
+  }
+  assert.equal(starts, 0)
+  await engine.open(opts)
+  assert.equal(av.calls.filter(c => c[0] === 'open').at(-1)[1], 'http://127.0.0.1:12345/local')
+  await engine.seek(120)
+  assert.equal(target, 120)
+  assert.ok(!av.calls.some(c => c[0] === 'seek' && c[1] === 120000))
+  assert.equal(await engine.seekInRelay(120), true)
+  assert.ok(av.calls.some(c => c[0] === 'seek' && c[1] === 119999))
+  assert.equal(await engine.seekInRelay(1), false)
+  await engine.stop()
+  assert.equal(closes, 1)
+  const prepare = av.prepareAsync
+  av.prepareAsync = (_, fail) => { av.prepareAsync = prepare; fail(Error('unsupported')) }
+  await engine.open(opts)
+  assert.equal(av.calls.filter(c => c[0] === 'open').at(-1)[1], opts.url)
+  assert.equal(starts, 2)
+  assert.equal(closes, 2)
+  await engine.stop()
+  for (const rangeMode of ['split', 'two']) {
+    await engine.open({ ...opts, rangeMode })
+    await engine.stop()
+  }
+  assert.deepEqual(modes, ['three', 'three', 'split', 'two'])
+  let finish
+  const waiting = new Promise(resolve => { globalThis.__relay = () => new Promise(done => { finish = done; resolve() }) })
+  const opening = engine.open(opts)
+  await waiting
+  engine.release()
+  finish({ close: () => closes++ })
+  await opening
+  assert.equal(closes, 5, 'late worker released after exit')
+  await engine.stop()
+  delete globalThis.__relay
+  events.length = 0
+}
 {
   const tracks = [
     { type: 'VIDEO', index: 0 },
@@ -475,6 +537,30 @@ globalThis.__platform = 'tizen'
     step(1)
     step(20)
     assert.deepEqual(named('error').slice(errors + 2), [['error', { code: null, message: 'stalled', kind: 'stall' }]])
+    const direct = { ...opts, serverType: 'emby', recoverSlow: true, mediaSource: { ...opts.mediaSource, Bitrate: 32000000 } }
+    av.getStreamingProperty = () => '15800000'
+    const runSlow = (count) => {
+      for (let i = 0; i < count; i++) {
+        nativeMs += 256
+        av.listener.oncurrentplaytime(nativeMs)
+        step(1)
+      }
+    }
+    for (const variant of [{recoverSlow: false}, {serverType: 'jellyfin'}]) {
+      await engine.open({ ...direct, ...variant })
+      runSlow(30)
+    }
+    assert.equal(named('slowDirect').length, 0)
+    await engine.open(direct)
+    runSlow(9)
+    engine.pause()
+    step(2)
+    engine.play()
+    runSlow(9)
+    assert.equal(named('slowDirect').length, 0)
+    runSlow(30)
+    assert.equal(named('slowDirect').length, 1)
+    assert.equal(named('error').length, errors + 3, 'sustained slow progress is not a fatal error')
   } finally {
     Date.now = realNow
     globalThis.setInterval = realInterval

@@ -1,0 +1,188 @@
+// Classic worker. SocketsManager exists only in a Tizen worker. Serve a single
+// capability URL on loopback. The upstream URL never appears in an HTTP reply.
+const tv = self.tizentvwasm
+const net = tv.SocketsManager
+const flags = tv.SockFlags.SOCK_NONBLOCK
+const block = 4 * 1024 * 1024
+const server = net.create('af_inet', 'sock_stream', flags)
+const pending = new Map()
+const path = '/' + Array.from(crypto.getRandomValues(new Uint32Array(5))).join('-') + '.mkv'
+let source, size, active, lanes
+let prefix, deadline
+
+function closeSocket(id) {
+  try { net.close(id) } catch {}
+}
+function stop() {
+  if (!active) return
+  active.controller.abort()
+  closeSocket(active.id)
+  active = null
+}
+function shutdown() {
+  stop()
+  pending.forEach((_, id) => closeSocket(id))
+  closeSocket(server)
+  self.close()
+}
+function fail() {
+  postMessage(null)
+  shutdown()
+}
+
+// Keep each slot's credentials mode when refilling out of order. On BU8000
+// the middle slot can then use a separate HTTP/2 connection in split mode.
+async function download(job, lane, part, start, end) {
+  const timeout = setTimeout(() => job.controller.abort(), 20000)
+  try {
+    const response = await fetch(source, {
+      credentials: lanes[lane],
+      headers: { Range: 'bytes=' + start + '-' + end }, cache: 'no-store', signal: job.controller.signal,
+    })
+    if (response.status !== 206 || response.headers.get('Content-Range') !== 'bytes ' + start + '-' + end + '/' + size)
+      throw Error('range')
+    const reader = response.body.getReader()
+    let next = start
+    while (active === job) {
+      const { done, value } = await reader.read()
+      if (done) break
+      next += value.length
+      if (next > end + 1) throw Error('oversize')
+      part.queue.push(value)
+    }
+    if (next !== end + 1) throw Error('short')
+    part.complete = true
+    job.busy[lane] = false
+  } catch {
+    if (active === job) fail()
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+function pump(job) {
+  // Bound the window to eight 4 MiB ranges even if the first one stalls.
+  while (job.parts.length < 8 && job.next <= job.end) {
+    const lane = job.busy.indexOf(false)
+    if (lane < 0) break
+    const part = { queue: [], complete: false }
+    const end = Math.min(job.next + block - 1, job.end)
+    job.parts.push(part)
+    job.busy[lane] = true
+    download(job, lane, part, job.next, end)
+    job.next = end + 1
+  }
+  if (!net.poll([job.writable], 0)) return
+  while (job.parts.length) {
+    const part = job.parts[0]
+    if (!part.queue.length) {
+      if (!part.complete) return
+      job.parts.shift()
+      continue
+    }
+    const bytes = part.queue[0]
+    let n
+    try { n = net.send(job.id, bytes, tv.MsgFlags.MSG_NOSIGNAL) }
+    catch (e) {
+      // Tizen 6.5 reports EAGAIN in the exception text, including after poll.
+      if (/\(11\)/.test(e.message)) return
+      return stop()
+    }
+    if (n <= 0) return
+    if (n < bytes.length) {
+      part.queue[0] = bytes.subarray(n)
+      return
+    }
+    part.queue.shift()
+  }
+  if (job.next > job.end) stop()
+}
+
+function request(id, text) {
+  const [method, target] = text.split(' ')
+  const range = /^range:\s*bytes=(\d+)-(\d*)\s*$/im.exec(text)
+  const start = range ? Number(range[1]) : 0
+  const end = range && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1
+  if (target !== path || !['GET', 'HEAD'].includes(method) || (!range && /^range:/im.test(text)) || start > end)
+    return closeSocket(id)
+  const headers = ['HTTP/1.1 ' + (range ? '206 Partial Content' : '200 OK'), 'Accept-Ranges: bytes',
+    'Content-Type: video/x-matroska', 'Content-Length: ' + (end - start + 1), 'Connection: close']
+  if (range) headers.push('Content-Range: bytes ' + start + '-' + end + '/' + size)
+  const bytes = new TextEncoder().encode(headers.join('\r\n') + '\r\n\r\n')
+  if (method === 'HEAD') {
+    try { net.send(id, bytes, 0) } finally { closeSocket(id) }
+    return
+  }
+  // A different offset would require a network read while seekTo is
+  // blocking it. Fail promptly so the player can reopen at the target.
+  if (prefix && (prefix.start !== start || prefix.bytes.length > end - start + 1)) {
+    try { net.send(id, new TextEncoder().encode('HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'), 0) }
+    finally { closeSocket(id) }
+    return
+  }
+  // AVPlay replaces the body request when reading the index or seeking.
+  stop()
+  active = { id, next: start, end, busy: lanes.map(() => false), controller: new AbortController(),
+    writable: new tv.PollFd(id, tv.PollFlags.POLLOUT, 0), parts: [{ queue: [bytes], complete: true }] }
+  if (prefix) {
+    const queue = []
+    for (let i = 0; i < prefix.bytes.length; i += 65536) queue.push(prefix.bytes.subarray(i, i + 65536))
+    active.parts.push({ queue, complete: true })
+    active.next += prefix.bytes.length
+    // If even this cluster cannot satisfy the native read, don't wait
+    // through three ten-second retries before falling back.
+    const job = active
+    clearTimeout(deadline)
+    deadline = setTimeout(() => { if (active === job) stop() }, 1800)
+  }
+}
+
+const input = new Uint8Array(8192)
+const listener = new tv.PollFd(server, tv.PollFlags.POLLIN, 0)
+function tick() {
+  if (pending.size < 4 && net.poll([listener], 0)) {
+    const id = net.accept4(server, flags)
+    pending.set(id, { text: '', expires: Date.now() + 2500 })
+  }
+  for (const [id, p] of pending) {
+    try {
+      if (Date.now() > p.expires) throw Error()
+      const count = net.recv(id, input, 0)
+      if (count <= 0) throw Error()
+      p.text += new TextDecoder().decode(input.subarray(0, count))
+      if (p.text.length > input.length) throw Error()
+      if (!p.text.includes('\r\n\r\n')) continue
+      pending.delete(id)
+      request(id, p.text)
+    } catch (e) {
+      if (/\(11\)/.test(e.message)) continue
+      closeSocket(id)
+      pending.delete(id)
+    }
+  }
+  if (active) pump(active)
+}
+self.onmessage = ({ data }) => {
+  if (!data) return shutdown()
+  if (data === 'clear') {
+    clearTimeout(deadline)
+    prefix = null
+    return
+  }
+  if (data.prefix) {
+    prefix = data.prefix
+    postMessage('armed')
+    return
+  }
+  if (source) return
+  lanes = ['same-origin', data.mode === 'split' ? 'omit' : 'same-origin']
+  if (data.mode !== 'two') lanes.push('same-origin')
+  source = data.source
+  size = data.size
+  net.bind(server, new tv.NetAddress('af_inet', new Uint8Array([127, 0, 0, 1]), 0))
+  const bound = net.getSockName(server)
+  if (Array.from(bound.bytes).join('.') !== '127.0.0.1') return fail()
+  net.listen(server, 3)
+  setInterval(tick, 16)
+  postMessage('http://127.0.0.1:' + bound.port + path)
+}

@@ -33,7 +33,8 @@ import { applyThemeLayout, declineThemeLayout, hasLayoutSnapshot, layoutSnapshot
 import { MEDIA_BAR_SWITCH, SWITCH, themeHasTree, themeTreeChanges } from '../../../state/themeTrees.js'
 import { SETTINGS_SCHEMA, resolve } from '../settingsSchema.js'
 import { COLUMN_W } from '../../../ui/components/settings/layoutRows.js'
-import { navEntry } from '../schemaEntries.js'
+import { navEntry, toggleEntry } from '../schemaEntries.js'
+import { journal } from '../../../state/playbackJournal.js'
 
 export const SCREENS = {}
 export const CUSTOM = {}
@@ -1006,6 +1007,54 @@ const levelColor = (level) => {
   if (level === L.ERROR || level === L.FATAL) return '#ff6b6bff'
   if (level === L.WARNING) return '#ffd166ff'
   return '#ffffffff'
+}
+
+const flagLabel = (flag) => ({
+  freeze: $L('Frozen clock'), slow: $L('Slow clock'), catchup: $L('Catch-up'), gap: $L('Sampling gap'),
+  callback: $L('Delayed callback'), stall: $L('Stall'), error: $L('Error'), startFailed: $L('Could not start'),
+})[flag]
+
+SCREENS.playbackJournal = {
+  clean: true,
+  title: () => $L('Local Playback Log'),
+  entries: (page, view) => {
+    const { enabled, failed, sessions, app } = journal.read()
+    const out = [
+      toggleEntry('journal-toggle', $L('Automatic recording'), $L('Only on this TV. The last 8 sessions are kept. Emby direct play includes timing samples.'), 'tv', enabled, (pg) => {
+        view.confirm = false
+        journal.setEnabled(!enabled)
+        pg.refresh()
+      }),
+      buttonsBlock('journal-actions', [{
+        sid: 'journal-clear', label: view.confirm ? $L('Press again to clear') : $L('Clear'), disabled: !sessions.length && !failed && !app.length,
+        press: (pg) => {
+          if (view.confirm) journal.clear()
+          view.confirm = !view.confirm
+          pg.refresh()
+        },
+      }]),
+    ]
+    if (failed) out.push({ type: 'text', style: 'error', k: 'failure', text: $L('Local storage unavailable. Recording stopped.') })
+    if (!sessions.length) out.push({ type: 'text', k: 'empty', text: $L('Nothing recorded yet.') })
+    for (const s of sessions) {
+      const date = new Date(s.started)
+      const pad = (n) => ('0' + n).slice(-2)
+      const stamp = pad(date.getMonth() + 1) + '/' + pad(date.getDate()) + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes())
+      const labels = []
+      for (const w of s.windows) for (const f of w.flags || []) if (flagLabel(f) && !labels.includes(flagLabel(f))) labels.push(flagLabel(f))
+      const summary = s.detailed ? s.samples + ' ' + $L('timing samples') : $L('Events only')
+      const title = '#' + s.seq + '   ' + stamp + '   ·   ' + Math.round(s.elapsed / 1000) + ' s   ·   ' + summary
+      out.push(navEntry('journal-' + s.seq, title, labels.join(' / ') || $L('No anomalies flagged'), 'info_outline', {
+        trail: null, press: (pg) => { view.expanded = view.expanded === s.seq ? null : s.seq; pg.refresh() },
+      }))
+      if (view.expanded === s.seq) {
+        const detail = s.windows.map((w) => '+' + Math.round(w.at / 1000) + ' s  ' + w.flags.map(flagLabel).join(' / '))
+        detail.unshift($L('Buffer starts') + '  ' + s.events.filter((e) => e[1] === 'buffer').length)
+        out.push({ type: 'text', k: 'detail-' + s.seq, text: detail.join('    ·    ') })
+      }
+    }
+    return out
+  },
 }
 
 SCREENS.diagnostics = {

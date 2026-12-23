@@ -16,6 +16,7 @@ import { sectionVisibility } from '../../utils/detailSectionLayout.js'
 import { loadTmdbReviews, reviewsQuery } from '../../utils/tmdbReviews.js'
 import * as playback from '../../services/playback.js'
 import { all } from '../../state/settings.js'
+import { embySdrVersion } from '../../utils/videoRange.js'
 import { kidsModeSettings } from '../../utils/kidsMode.js'
 import { checkSeerr } from '../../state/seerr.js'
 import { loadSeerrPersonCredits } from './seerrPersonCredits.js'
@@ -96,11 +97,13 @@ export const loadRecord = async (id, seed, server) => {
 // Which version, audio and subtitle the page shows as picked before the viewer chooses: a remembered
 // track for the title or its series, else the server's default, and the subtitle playback starts on.
 export const initialTracks = async (data) => {
-  const ms = data.MediaSources && data.MediaSources[0]
+  const version = process.env.MOONFIN_PLAYBACK_LOG === '1' && all().preferEmbySdr && (data._serverType || getServerType()) === 'emby'
+    ? embySdrVersion(data.MediaSources) : 0
+  const ms = data.MediaSources && data.MediaSources[version]
   if (!ms) return { version: 0, audio: 0, subtitle: -1 }
   await syncSeriesTrackChoices(data)
   const audios = (ms.MediaStreams || []).filter((s) => s.Type === 'Audio')
-  const itemPref = await getItemAudioPref(data.Id)
+  const itemPref = version ? undefined : await getItemAudioPref(data.Id)
   const seriesPref = data.SeriesId ? await getSeriesAudioPref(data.SeriesId) : undefined
   const matched = audios.some((s) => s.Index === itemPref)
     ? itemPref
@@ -108,7 +111,7 @@ export const initialTracks = async (data) => {
   const remembered = matched !== null && matched >= 0 ? audios.findIndex((s) => s.Index === matched) : -1
   const shown = remembered >= 0 ? remembered : audios.findIndex((s) => s.Index === ms.DefaultAudioStreamIndex)
   const subtitle = await detailsSubtitlePosition(data, ms, all(), audios[shown])
-  return { version: 0, audio: Math.max(0, shown), subtitle }
+  return { version, audio: Math.max(0, shown), subtitle }
 }
 
 // The people an item starts with. An episode's own list is merged with its season's actors later.

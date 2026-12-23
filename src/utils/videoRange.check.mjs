@@ -1,7 +1,7 @@
 // Self-check of HDR output detection across direct play, audio-only remuxes and video transcodes:
 //   node src/utils/videoRange.check.mjs
 import assert from 'node:assert/strict'
-import { isHdrOutput, isVideoCopiedTranscode } from './videoRange.js'
+import { embySdrVersion, isHdrOutput, isVideoCopiedTranscode, videoRangeBadges, videoRangeTypeOf } from './videoRange.js'
 
 const dvStream = {
 	Type: 'Video',
@@ -24,6 +24,25 @@ const sdrStream = {
 }
 
 const source = (videoStream, extra = {}) => ({MediaStreams: [videoStream], ...extra})
+
+const pq = { Type: 'Video', Codec: 'hevc', VideoRange: 'SDR', ColorTransfer: 'smpte2084',
+	ColorPrimaries: 'bt2020', ColorSpace: 'bt2020nc', PixelFormat: 'yuv420p10le' }
+assert.equal(isHdrOutput(source(pq), false), true)
+assert.equal(isHdrOutput(source(pq), true), false)
+assert.deepEqual(videoRangeBadges(pq), ['HDR'])
+assert.equal(videoRangeTypeOf(pq), '', 'no invented Dolby profile or negotiation change')
+for (const field of ['ColorPrimaries', 'ColorSpace', 'ColorTransfer', 'PixelFormat']) {
+	assert.equal(isHdrOutput(source({...pq, [field]: null}), false), false)
+}
+assert.deepEqual(videoRangeBadges({...pq, VideoRangeType: 'SDR'}), ['SDR'])
+assert.deepEqual(videoRangeBadges({...pq, VideoRangeType: 'DOVIWithHDR10'}), ['DV', 'HDR10'])
+const hdr = source(pq, { Id: 'a', RunTimeTicks: 60000000000 })
+const sdr = source({...sdrStream, ColorPrimaries: 'bt709'}, { Id: 'b', RunTimeTicks: hdr.RunTimeTicks })
+assert.equal(embySdrVersion([hdr, sdr]), 1)
+assert.equal(embySdrVersion([hdr, source(sdrStream, {Id: 'other', RunTimeTicks: hdr.RunTimeTicks})]), 0)
+assert.equal(embySdrVersion([hdr, {...sdr, RunTimeTicks: hdr.RunTimeTicks - 30000000}]), 0)
+assert.equal(embySdrVersion([sdr, hdr]), 0)
+assert.equal(embySdrVersion([hdr]), 0)
 
 // Direct play and DirectStream preserve HDR on HDR sources and stay SDR on SDR sources.
 assert.equal(isHdrOutput(source(dvStream), false), true, 'direct play HDR stays HDR')

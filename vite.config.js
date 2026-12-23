@@ -20,6 +20,7 @@ const src = (p) => resolve(import.meta.dirname, 'src', p)
 const shared = {
   base: './',
   define: {
+    'process.env.MOONFIN_PLAYBACK_LOG': JSON.stringify(platform === 'tizen' && process.env.MOONFIN_FLAVOR === 'test' ? '1' : '0'),
     'process.env.REACT_APP_PLATFORM': JSON.stringify(platform),
     'process.env.REACT_APP_VERSION': JSON.stringify(pkg.version),
     'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'production'),

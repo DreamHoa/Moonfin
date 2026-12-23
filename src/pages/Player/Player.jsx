@@ -71,7 +71,7 @@ import { isKidsMode } from '../../utils/kidsMode.js'
 import { languageOwnName } from '../Settings/settingsOptions.js'
 import { shouldAskStillWatching } from '../../utils/stillWatching.js'
 import { buildPlaybackInfo } from '../../utils/playbackInfo.js'
-import { isHdrOutput } from '../../utils/videoRange.js'
+import { embySdrVersion, isHdrOutput } from '../../utils/videoRange.js'
 import { canBrowseEpisodes } from '../../utils/episodeBrowser.js'
 import { audioTrackDetail, numberedTrackName, sortSubtitleStreams, subtitleTrackDetail } from '../../utils/trackLabels.js'
 import { getItemSecondarySubtitlePref, saveSecondarySubtitlePref, saveSubtitlePref, saveAudioPref } from '../../services/subtitlePrefs.js'
@@ -562,6 +562,12 @@ export default function Player(props) {
       // it plays. A seek sooner doesn't hold on webOS.
       my.growStart = my.growing ? startTicks / TICKS : null
       const directAllowed = !my.forceTranscode && !st.preferTranscode
+      if (process.env.MOONFIN_PLAYBACK_LOG === '1' && st.preferEmbySdr && directAllowed && !s.isLive && !s.preroll &&
+          !party.isInGroup() && !picks.mediaSourceId && !picks.pinVersion && picks.audioStreamIndex == null &&
+          picks.subtitleStreamIndex == null && (item._serverType || getServerType()) === 'emby') {
+        const version = embySdrVersion(item.MediaSources)
+        if (version) picks = { ...picks, mediaSourceId: item.MediaSources[version].Id }
+      }
       let opts = {
         item,
         startPositionTicks: startTicks,
@@ -893,7 +899,7 @@ export default function Player(props) {
     }, 60000)
   }
   // Every stream opens here. The zoom goes on before it opens, since AVPlay takes its display then.
-  async function openInfo(info, startSeconds, tracks) {
+  async function openInfo(info, startSeconds, tracks, slowRetry = false) {
     const session = playback.getCurrentSession()
     serverLogger.playback('Playback: media opened', {
       itemId: s.itemId,
@@ -919,6 +925,11 @@ export default function Player(props) {
       forceHlsJs: my.forceHlsJs,
       // A group that hasn't started has the stream wait on its first frame.
       hold: party.holdsStart(),
+      recoverSlow: process.env.MOONFIN_PLAYBACK_LOG === '1' && settings.get('recoverSlowDirect') !== false && !my.reopened,
+      rangeMode: settings.get('embyMkvRequestMode'),
+      rangeSeek: process.env.MOONFIN_PLAYBACK_LOG === '1' && !my.reopened &&
+        !party.inPartyOrGroup() && !s.preroll ? seekPrefetched : null,
+      slowRetry,
       ...(tracks || {}),
     })
     if (gone) return
@@ -2959,7 +2970,7 @@ export default function Player(props) {
       type: err.type,
       stalled: err.kind === 'stall',
       retryDirect: err.retryDirect === true,
-      played: engine.hasMoved(),
+      played: engine.hasMoved() || err.relay,
       skipTo: s.preroll ? my.list[my.listPos + 1] : null,
       audioOnly: !!source && !(source.MediaStreams || []).some((x) => x.Type === 'Video'),
       playMethod: info.playMethod,
@@ -3139,6 +3150,22 @@ export default function Player(props) {
     onLost: () => showError('The connection to the server was lost.'),
     log: (message) => serverLogger.playback(`[Reconnect] ${message}`),
   })
+  // Keep the current decoder when the worker can serve the target immediately.
+  // Otherwise use an IDLE seek on the same file with the current tracks.
+  const seekPrefetched = createServerSeek(async (at) => {
+    if (gone || my.stopped || !my.info) return
+    const mine = my.startGen
+    s.buffering = true
+    try {
+      if (await engine.seekInRelay(at)) return
+      if (gone || my.stopped || mine !== my.startGen) return
+      await openInfo(my.info, at, { ...keptTracks(my.info), hold: engine.isPaused() })
+    } catch {
+      if (!gone && mine === my.startGen) onError({ kind: 'avplay', message: 'Direct seek failed' })
+    } finally {
+      if (!gone && mine === my.startGen) s.buffering = false
+    }
+  })
   // Seeks a Silo stream can't make itself have Silo reopen it there, the latest one winning.
   my.serverSeek = createServerSeek(async (ticks) => {
     try {
@@ -3254,6 +3281,21 @@ export default function Player(props) {
       if (b) my.reconnect.interrupted()
     }),
     engine.on('ended', () => onEnded()),
+    engine.on('slowDirect', async (at) => {
+      // Reopen only the existing direct URL. No replanning, quality change or new server session.
+      if (gone || my.stopped || my.closing || my.reopened || my.handlingError || my.triedTranscode ||
+          !my.info || my.info.playMethod !== playback.PlayMethod.DirectPlay || !my.info.url ||
+          s.loading || s.error || s.paused || s.buffering || s.isLive || s.preroll || party.isInGroup() ||
+          my.held || s.scrubPos >= 0 || s.seekTarget >= 0 || (s.dur > 0 && at > s.dur - 30)) return
+      const mine = my.startGen
+      my.reopened = true
+      s.buffering = true
+      try {
+        await openInfo(my.info, at, keptTracks(my.info), true)
+      } catch {
+        if (mine === my.startGen && !gone && !my.stopped) onError({ kind: 'avplay', message: 'Direct play reopen failed' })
+      }
+    }),
     engine.on('error', (e) => onError(e)),
     party.subscribe(() => syncParty()),
   ]

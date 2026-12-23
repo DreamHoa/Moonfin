@@ -321,6 +321,7 @@ const makeActions = (page, data) => {
     openDetailMetadata: () => push({ view: 'buttonLayout', kind: 'metadata', returnFocusTo: 'setting-detailMetadata' }),
     openDetailSections: () => push({ view: 'detailSections', returnFocusTo: 'setting-detailSections' }),
     openDiagnostics: () => push({ view: 'diagnostics', returnFocusTo: 'setting-diagnostics' }),
+    openPlaybackJournal: () => push({ view: 'playbackJournal', returnFocusTo: 'setting-playbackJournal' }),
     // Turning the PIN off, changing it and removing it all take the current one first.
     toggleSignInPin: () =>
       push({ view: 'pinCode', purpose: isSignInPinEnabled(signInPinFor(s(), getUserId())) ? 'disable' : 'enable', returnFocusTo: 'setting-pinCodeProtection' }),

@@ -18,6 +18,8 @@ import {
 } from '../services/video.js'
 import { getCurrentSession } from '../services/playback.js'
 import serverLogger from '../services/serverLogger.js'
+import { journal } from './playbackJournal.js'
+import { slowDirectPlay } from './slowDirectPlay.js'
 import { getVolumeState, setMuted as setSystemMuted } from '../services/systemVolume.js'
 import { getZoomDisplayRect, matchDecodedOrientation } from '../pages/Player/aspectRatioUtils.js'
 import { createHls } from '../pages/Player/hlsSetup.js'
@@ -62,6 +64,18 @@ let loadingFrags = []
 let tz = null
 let tzTracks = null
 let avPaused = false
+let relay = null
+let relaySeeking = false
+const closeRelay = () => {
+  relaySeeking = false
+  relay?.close()
+  relay = null
+}
+let recording = null
+const finishRecording = () => {
+  recording?.stop()
+  recording = null
+}
 let avTime = 0
 let avDuration = 0
 let ended = false
@@ -583,13 +597,13 @@ const applyPendingTracks = () => {
 
 const avError = (type) => {
   lastError = { code: null, message: String(type || ''), type: String(type || '') }
-  emit('error', { ...lastError, kind: 'avplay' })
+  emit('error', { ...lastError, kind: 'avplay', relay: !!relay })
 }
 
 // AVPlay can freeze on a direct stream the set can't keep up with and never report it, so time that sits still this
 // long while playing goes to the player as a stall.
 const STALL_MS = 20000
-const watchStall = (mine, embyFile, bufferedSince) => {
+const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
   let at = avTime
   let since = Date.now()
   let sampled = since
@@ -602,9 +616,16 @@ const watchStall = (mine, embyFile, bufferedSince) => {
     // A suspended JS thread gives us no evidence about the player during the gap.
     const gap = embyFile && (now - sampled > 3000 || now < sampled)
     sampled = now
-    const blocked = avPaused || ended || tz.avplayIsSeeking() || seek !== avSeekAt || gap ||
-      document.hidden || tz.avplayGetState() !== 'PLAYING'
+    const inactive = avPaused || ended || tz.avplayIsSeeking() || seek !== avSeekAt || document.hidden ||
+      tz.avplayGetState() !== 'PLAYING'
+    const blocked = inactive || gap
     seek = avSeekAt
+    if (embyFile) recording?.sample(tz, inactive)
+    if (detectSlow && detectSlow(now, Math.round(avTime * 1000),
+      blocked || !advanced || polling || now - avSeekAt < 3000, tz)) {
+      emit('slowDirect', avTime)
+      if (mine !== gen) return
+    }
     if (blocked || avTime !== at) {
       if (!blocked && avTime > at) advanced = true
       polling = false
@@ -627,10 +648,11 @@ const watchStall = (mine, embyFile, bufferedSince) => {
         return
       }
     }
-    const retryDirect = embyFile && advanced && bufferedSince(since)
+    const retryDirect = !!relay || (embyFile && advanced && bufferedSince(since))
     if (waitedMs < (retryDirect ? 15000 : STALL_MS)) return
     clearInterval(id)
     lastError = { code: null, message: 'stalled' }
+    recording?.event('stall', waitedMs)
     emit('error', { ...lastError, kind: 'stall', ...(retryDirect ? { retryDirect: true } : {}) })
   }, 1000)
   timers.push(id)
@@ -641,6 +663,7 @@ const openAvplay = async (o) => {
   tz = tz || (await import('../platform/tizen/video.js'))
   tzTracks = tzTracks || (await import('../pages/Player/tizenTrackUtils.js'))
   await tz.initTizenAPI()
+  if (mine !== gen) return
   tz.cleanupAVPlay()
   avReady = false
   const url = o.url
@@ -654,7 +677,28 @@ const openAvplay = async (o) => {
     await tz.waitForHlsManifest(url)
     if (mine !== gen) return
   }
-  tz.avplayOpen(url)
+  const vs = (source.MediaStreams || []).find((s) => s.Type === 'Video') || {}
+  // Embedded subtitles need a seek after play, which can block a local server.
+  let rejectRelay
+  if (embyFile && o.rangeSeek && ['three', 'split', 'two'].includes(o.rangeMode) &&
+      !o.nativeSub && !source.LiveStreamId && /^mkv$/i.test(source.Container)) {
+    const failed = () => {
+      if (mine !== gen) return
+      if (rejectRelay) rejectRelay(new Error('Local read failed'))
+      else avError('PLAYER_ERROR_CONNECTION_FAILED')
+    }
+    const local = await import('../platform/tizen/rangeRelay.js')
+      .then(({ startRangeRelay }) => startRangeRelay(url, source.Size, failed, o.rangeMode)).catch(() => null)
+    if (mine !== gen) return local?.close()
+    relay = local
+  }
+  line.rangeSeek = relay ? o.rangeSeek : null
+  recording = journal?.start(embyFile, source.Bitrate, (o.startSeconds || 0) * 1000, vs)
+  if (relay) {
+    recording?.event('parallel', o.rangeMode === 'two' ? 2 : 3)
+    if (o.rangeMode === 'split') recording?.event('splitRequested')
+  }
+  tz.avplayOpen(relay?.url || url)
   avTime = o.startSeconds || 0
   avSeekAt = 0
   applyAvDisplay()
@@ -667,7 +711,6 @@ const openAvplay = async (o) => {
   // shortcut: the wrapper swallows its own errors, so a USERAGENT retry for old firmware can't run
   // here. Give the wrapper a return value if an old set turns out to need it.
   tz.avplaySetStreamingProperty('USER_AGENT', 'JellyfinTizenClient')
-  const vs = (source.MediaStreams || []).find((s) => s.Type === 'Video') || {}
   const srcW = vs.Width || 0
   const srcH = vs.Height || 0
   // Deprecated from Tizen 5, where FIXED_MAX_RESOLUTION carries the cap instead.
@@ -692,7 +735,10 @@ const openAvplay = async (o) => {
   if (!o.isLive && o.startSeconds > 0) {
     const ms = Math.floor(o.startSeconds * 1000)
     if (isTranscode && isHls) deferredMs = ms
-    else if (o.nativeSub || !tz.avplaySeekIdle(avStreamMs(ms))) postPlayMs = ms
+    else if (o.nativeSub || !tz.avplaySeekIdle(avStreamMs(ms))) {
+      if (relay) throw new Error('Local IDLE seek unavailable')
+      postPlayMs = ms
+    }
   }
   let playIssued = false
   let latch
@@ -711,13 +757,18 @@ const openAvplay = async (o) => {
   tz.avplaySetListener({
     onbufferingstart: () => {
       if (mine !== gen) return
+      recording?.event('buffer')
       bufferingSince = Date.now()
       if (playIssued && !tz.avplayIsSeeking() && bufferingSince - avSeekAt >= 3000) lastRebuffer = bufferingSince
       bufferingAtMs = Math.round(avTime * 1000)
       emit('buffering', true)
     },
+    onbufferingprogress: (percent) => {
+      if (mine === gen) recording?.progress(percent)
+    },
     onbufferingcomplete: () => {
       if (mine !== gen) return
+      recording?.event('filled')
       if (bufferingSince) {
         const context = { positionMs: bufferingAtMs, waitedMs: Date.now() - bufferingSince, bandwidth: tz.avplayGetBandwidth() }
         if (!playIssued) serverLogger.playback('Playback: first buffer filled', context)
@@ -735,6 +786,7 @@ const openAvplay = async (o) => {
       pausedError = null
       const streamMs = Number(ms)
       if (ms == null || !Number.isFinite(streamMs) || streamMs < 0) return
+      recording?.time(streamMs)
       avTime = streamMs / 1000 + line.offset
       if (!moved && tz.avplayGetState() === 'PLAYING') {
         const advanced = avLastMs != null && streamMs > avLastMs
@@ -750,11 +802,16 @@ const openAvplay = async (o) => {
     },
     onstreamcompleted: () => {
       if (mine !== gen) return
+      recording?.event('completed')
       ended = true
       emit('ended')
     },
     onerror: (type) => {
       if (mine !== gen) return
+      // The seek callback owns recovery while the local read is armed.
+      if (relaySeeking) return
+      if (rejectRelay) return rejectRelay(new Error('Local prepare failed'))
+      recording?.event('error', type)
       // The platform throws spurious errors after sitting in pause, so those wait for the resume.
       if (avPaused || tz.avplayGetState() === 'PAUSED') {
         pausedError = type
@@ -762,7 +819,9 @@ const openAvplay = async (o) => {
       }
       avError(type)
     },
-    onevent: () => {},
+    onevent: (type) => {
+      if (mine === gen) recording?.event('native', type)
+    },
     onsubtitlechange: (dur, text, type) => {
       if (mine !== gen || !nativeCues || type === 1 || type === '1') return
       clearTimeout(cueTimer)
@@ -774,8 +833,13 @@ const openAvplay = async (o) => {
   let prepTimer
   const prepAt = Date.now()
   try {
-    await Promise.race([tz.avplayPrepare(), new Promise((_, reject) => (prepTimer = setTimeout(() => reject(new Error('Stream preparation timed out')), START_TIMEOUT_MS)))])
+    const timeout = new Promise((_, reject) => {
+      if (relay) rejectRelay = reject
+      prepTimer = setTimeout(() => reject(new Error('Stream preparation timed out')), START_TIMEOUT_MS)
+    })
+    await Promise.race([tz.avplayPrepare(), timeout])
   } finally {
+    rejectRelay = null
     clearTimeout(prepTimer)
   }
   if (mine !== gen) return
@@ -797,12 +861,14 @@ const openAvplay = async (o) => {
     moved = false
     avLastMs = null
     avPlayIssuedAt = Date.now()
+    recording?.event('play')
     tz.avplayPlay()
     avPaused = false
     screen(true)
     serverLogger.playback('Playback: play issued', { state: tz.avplayGetState() })
     if (!o.isLive && !isTranscode && !line.viaServer) {
-      watchStall(mine, embyFile, (since) => lastRebuffer > 0 && (lastRebuffer === bufferingSince || lastRebuffer >= since))
+      const detectSlow = embyFile && o.recoverSlow && source.Bitrate > 0 ? slowDirectPlay(source.Bitrate) : null
+      watchStall(mine, embyFile, (since) => lastRebuffer > 0 && (lastRebuffer === bufferingSince || lastRebuffer >= since), detectSlow)
     }
     later(() => {
       if (mine === gen && !moved && tz.avplayGetState() === 'PLAYING') settle()
@@ -811,11 +877,13 @@ const openAvplay = async (o) => {
     later(() => {
       if (mine !== gen || moved || lastError) return
       lastError = { code: null, message: `never started, AVPlay ${tz.avplayGetState()}` }
+      recording?.event('startFailed')
       emit('error', { ...lastError, kind: 'start' })
     }, STALL_MS)
     if (pendingTracks) pendingTracks.deadline = Date.now() + 5000
     if (deferredMs != null) later(runDeferred, 1500)
     if (postPlayMs > 0 && !o.hold) {
+      recording?.event('seek', postPlayMs)
       avSeekAt = Date.now()
       tz.avplaySeek(avStreamMs(postPlayMs)).catch(() => {})
     }
@@ -850,6 +918,10 @@ const settle = () => {
 // on in the player), nativeSub ({ stream, streams }: Tizen's embedded track), hold (load and wait on
 // the first frame for play(), with 'held' once it's there).
 export const open = async (opts) => {
+  if (opts.slowRetry) recording?.event('slowReopen')
+  const reopeningRelay = !!relay && !!opts.rangeSeek
+  closeRelay()
+  finishRecording()
   const mine = ++gen
   clearTimers()
   dropPlayOnSeeked()
@@ -870,6 +942,7 @@ export const open = async (opts) => {
   clearTimeout(cueTimer)
   const source = opts.mediaSource || {}
   line = {
+    rangeSeek: reopeningRelay ? opts.rangeSeek : null,
     offset: (source.SiloTimelineOffsetTicks || 0) / 10000000,
     viaServer: source.SiloSeeksThroughServer === true,
     runTime: opts.runTimeSeconds || 0,
@@ -903,7 +976,19 @@ export const open = async (opts) => {
             deadline: null,
           }
         : null
-    await openAvplay(opts)
+    try {
+      await openAvplay(opts)
+    } catch (err) {
+      if (mine === gen) {
+        if (relay) {
+          recording?.event('parallelFallback')
+          return open({ ...opts, rangeSeek: null })
+        }
+        recording?.event('startFailed')
+        finishRecording()
+      }
+      throw err
+    }
     if (mine !== gen) return
     tz.avplaySetPostSeekHook(reassertNativeSubtitle)
     // Nothing drawn natively, so the firmware mustn't turn the first embedded track on by itself. A track the
@@ -955,6 +1040,7 @@ export const play = () => {
   }
   if (mode === 'avplay') {
     tz.avplayPlay()
+    recording?.event('resume')
     avPaused = false
     playing()
     // An error swallowed during the pause can mean a dead pipeline, so it surfaces if this doesn't move.
@@ -977,6 +1063,7 @@ export const pause = () => {
     // loading does nothing.
     if (tz.avplayGetState() !== 'PLAYING') return
     tz.avplayPause()
+    recording?.event('pause')
     avPaused = true
     paused()
   } else if (video) {
@@ -1068,12 +1155,31 @@ const viaServer = (to) => {
   emit('serverSeek', to)
   return serverSeekFn ? serverSeekFn(to) : undefined
 }
+// Called by the player's serialized range seek. Only fall back to a new
+// open if this stream is still current and the indexed seek didn't work.
+export const seekInRelay = async (to) => {
+  if (!relay || avPaused) return false
+  const current = relay
+  try {
+    const ok = await current.seek(Math.round(to * 1000), (aim) => {
+      relaySeeking = true
+      avSeekAt = Date.now()
+      recording?.event('seek', aim)
+      return tz.avplaySeek(aim)
+    })
+    return ok || current !== relay
+  } finally {
+    if (current === relay) relaySeeking = false
+  }
+}
 export const seek = async (seconds) => {
   const to = Math.max(0, seconds)
   if (mode === 'avplay') {
     avTime = to
+    if (line.rangeSeek) return line.rangeSeek(to)
     if (line.viaServer) return viaServer(to)
     avSeekAt = Date.now()
+    recording?.event('seek', to * 1000)
     await tz.avplaySeek(avStreamMs(to * 1000))
   } else if (video) {
     if (line.viaServer && !copyHolds(to)) return viaServer(to)
@@ -1176,6 +1282,7 @@ export const showHostSubtitle = (index) => mode === 'video' && !!video && hostSu
 // up again: whether it was playing, and whether AVPlay suspended.
 export const suspend = () => {
   if (mode !== 'avplay' || !tz) return null
+  recording?.event('suspend')
   const wasPlaying = tz.avplayGetState() === 'PLAYING'
   if (wasPlaying) {
     tz.avplayPause()
@@ -1184,6 +1291,10 @@ export const suspend = () => {
   }
   const positionMs = avStreamMs(avTime * 1000)
   const suspended = avReady && !!line.url && tz.avplaySuspend()
+  if (suspended) {
+    closeRelay()
+    line.rangeSeek = null
+  }
   return { url: line.url, positionMs, wasPlaying, suspended }
 }
 
@@ -1252,12 +1363,16 @@ export const setMuted = (onNow) => {
 
 // Lets go of the stream at once, as an app exit needs.
 export const release = () => {
+  closeRelay()
+  finishRecording()
   gen++
   clearTimers()
   if (mode === 'avplay' && tz) tz.cleanupAVPlay()
 }
 
 export const stop = async () => {
+  closeRelay()
+  finishRecording()
   gen++
   clearTimers()
   dropPlayOnSeeked()
