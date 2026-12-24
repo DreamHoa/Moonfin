@@ -7,6 +7,7 @@ import { minify } from 'terser'
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { eagerParens } from './scripts/eagerParens.mjs'
+import { speedCodecs } from './scripts/speedCodecs.mjs'
 
 // PLATFORM picks the platform module set (webos, tizen, vega, xbox). TARGET picks the bundle:
 // - legacy: SystemJS ES5 bundle for Chrome 38 and up (webOS 3 to 22, Tizen 3 to 6.5).
@@ -118,6 +119,7 @@ const classicScript = {
 const legacyConfig = {
   ...shared,
   plugins: [
+    speedCodecs,
     solidPlugin,
     legacy({
       targets: ['chrome >= 38'],
@@ -181,6 +183,7 @@ const modernBuild = {
 const modernTvConfig = {
   ...shared,
   plugins: [
+    speedCodecs,
     solidPlugin,
     // The plugin's own modernTargets would bring back the class field helpers.
     legacy({ targets: ['chrome >= 98'], modernTargets: ['chrome >= 98'], renderModernChunks: false, polyfills: false }),

@@ -25,8 +25,8 @@ export function seekReader(source, size) {
     if (bytes.length !== end - start + 1) throw Error('range length')
     return bytes
   }
-  async function loadIndex(signal) {
-    const h = parseHeader(await read(0, 262144, signal))
+  async function loadIndex(signal, head) {
+    const h = parseHeader(head || await read(0, 262144, signal))
     const video = h.tracks.find(t => t.type === 1)
     if (!video || !h.cuesOffset) return []
     const start = h.segmentDataOffset + h.cuesOffset
@@ -40,6 +40,18 @@ export function seekReader(source, size) {
   }
   return {
     cancel() { pending?.abort() },
+    async speedHeader() {
+      const controller = pending = new AbortController()
+      const timer = setTimeout(() => controller.abort(), 9000)
+      try {
+        const head = await read(0, 524288, controller.signal)
+        index = await loadIndex(controller.signal, head)
+        return { head, cues: index }
+      } finally {
+        clearTimeout(timer)
+        pending = null
+      }
+    },
     async load(ms) {
       const controller = pending = new AbortController()
       const timer = setTimeout(() => controller.abort(), 3000)

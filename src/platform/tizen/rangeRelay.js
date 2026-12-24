@@ -3,23 +3,36 @@ import { seekReader } from './seekReader.js'
 
 // Only opt in when the TV can provide a private local socket. Unsupported
 // firmware, a failed bind or a slow worker should leave native playback alone.
-export function startRangeRelay(source, size, failed, mode) {
+export async function startRangeRelay(source, size, failed, mode, speed) {
   if (!window.tizentvwasm || !Number.isSafeInteger(size) || size <= 0 || !/^https?:\/\//i.test(source)) return null
-  let worker, url
+  let worker, url, plan
+  const reader = seekReader(source, size)
   try {
-    url = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }))
+    const scripts = []
+    if (speed) {
+      const [{ speedPlan }, codecs, audio, stream, index] = await Promise.all([
+        import('./speedPlan.js'), import('virtual:speed-codecs'),
+        import('./speedAudio.js?raw'), import('./speedStream.js?raw'), reader.speedHeader(),
+      ])
+      plan = speedPlan(index.head, speed, index.cues)
+      scripts.push(codecs.default, '\n', audio.default, '\n', stream.default, '\n')
+    }
+    url = URL.createObjectURL(new Blob([...scripts, workerSource], { type: 'text/javascript' }))
     worker = new Worker(url)
   } catch {
+    reader.cancel()
     return null
   } finally {
     if (url) URL.revokeObjectURL(url)
   }
   return new Promise(resolve => {
-    const reader = seekReader(source, size)
     let ready = false, closed = false, armed
     // seekTo can block the network loader until AVPlay receives the first
     // bytes. Wait for the worker to own them before entering native code.
     async function seek(ms, jump) {
+      // Never feed an unmodified prefix to the accelerated decoder. Reopen
+      // at the mapped IDLE time instead.
+      if (speed) return false
       const prefix = await reader.load(ms)
       if (!prefix || closed) return false
       try {
@@ -52,15 +65,15 @@ export function startRangeRelay(source, size, failed, mode) {
       close()
       resolve(null)
     }
-    const timer = setTimeout(error, 1500)
+    const timer = setTimeout(error, speed ? 7000 : 1500)
     worker.onerror = error
     worker.onmessage = ({ data }) => {
       if (data === 'armed') return armed?.(true)
       if (!data) return error()
       clearTimeout(timer)
       ready = true
-      resolve({ url: data, close, seek })
+      resolve({ url: data, close, seek, speed: !!plan })
     }
-    worker.postMessage({ source, size, mode })
+    worker.postMessage({ source, size, mode, plan })
   })
 }

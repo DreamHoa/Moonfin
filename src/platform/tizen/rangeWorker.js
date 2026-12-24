@@ -9,6 +9,7 @@ const pending = new Map()
 const path = '/' + Array.from(crypto.getRandomValues(new Uint32Array(5))).join('-') + '.mkv'
 let source, size, active, lanes
 let prefix, deadline
+let speedPlanData, decoder, encoder
 
 function closeSocket(id) {
   try { net.close(id) } catch {}
@@ -16,6 +17,7 @@ function closeSocket(id) {
 function stop() {
   if (!active) return
   active.controllers.forEach(controller => controller.abort())
+  if (active.stream) active.stream.close()
   closeSocket(active.id)
   active = null
 }
@@ -80,6 +82,30 @@ async function download(job, lane, part, start, end) {
   }
 }
 
+// Feed only ordered bytes into the parser. Limit CPU per tick so slow client
+// sockets, cancellation and AVPlay's index probes are still serviced.
+function transform(job) {
+  const until = Date.now() + 10
+  while (job.parts.length && job.queued < block && Date.now() <= until) {
+    const part = job.parts[0]
+    if (!part.queue.length) {
+      if (!part.complete) return
+      job.parts.shift()
+      continue
+    }
+    const chunk = part.queue.shift()
+    const bytes = chunk.subarray(0, 131072)
+    if (chunk.length > bytes.length) part.queue.unshift(chunk.subarray(bytes.length))
+    job.read += bytes.length
+    job.stream.push(bytes, job.read === size)
+    if (job.written > job.last) return
+    if (job.read > job.end) {
+      if (job.read === size) throw Error('short response')
+      job.end = Math.min(size-1, job.end+block)
+    }
+  }
+}
+
 function pump(job) {
   // Bound the window to eight 4 MiB ranges even if the first one stalls.
   while (job.parts.length < 8 && job.next <= job.end) {
@@ -92,12 +118,16 @@ function pump(job) {
     download(job, lane, part, job.next, end)
     job.next = end + 1
   }
+  if (job.stream && job.written <= job.last) {
+    try { transform(job) } catch { return fail() }
+  }
   if (!net.poll([job.writable], 0)) return
-  while (job.parts.length) {
-    const part = job.parts[0]
+  const parts = job.out || job.parts
+  while (parts.length) {
+    const part = parts[0]
     if (!part.queue.length) {
       if (!part.complete) return
-      job.parts.shift()
+      parts.shift()
       continue
     }
     const bytes = part.queue[0]
@@ -109,13 +139,14 @@ function pump(job) {
       return stop()
     }
     if (n <= 0) return
+    if (job.out) job.queued -= n
     if (n < bytes.length) {
       part.queue[0] = bytes.subarray(n)
       return
     }
     part.queue.shift()
   }
-  if (job.next > job.end) stop()
+  if (job.stream ? job.written > job.last : job.next > job.end) stop()
 }
 
 function request(id, text) {
@@ -144,6 +175,34 @@ function request(id, text) {
   stop()
   active = { id, next: start, end, busy: lanes.map(() => false), controllers: new Set(),
     writable: new tv.PollFd(id, tv.PollFlags.POLLOUT, 0), parts: [{ queue: [bytes], complete: true }] }
+  if (speedPlanData) {
+    const job = active
+    // A probe can resume in the middle of an EBML element. Decode from
+    // the preceding cluster and trim the reply to the original byte range.
+    let from = 0
+    for (const pos of speedPlanData.offsets) {
+      if (pos > start) break
+      from = pos
+    }
+    if (start-from > 64*1024*1024) return fail()
+    job.out = job.parts
+    job.queued = bytes.length
+    job.parts = []
+    job.last = end
+    job.end = Math.min(size-1, end+block)
+    job.read = job.written = job.next = from
+    try {
+      job.stream = speedStream(speedPlanData, from, speedAudio(decoder,encoder), b => {
+        const lo = Math.max(0,start-job.written), hi = Math.min(b.length,end+1-job.written)
+        job.written += b.length
+        if (hi <= lo) return
+        job.queued += hi-lo
+        let part = job.out[job.out.length-1]
+        if (!part || part.queue.length >= 64) job.out.push(part = { queue: [], complete: true })
+        part.queue.push(b.subarray(lo,hi))
+      })
+    } catch { return fail() }
+  }
   if (prefix) {
     const queue = []
     for (let i = 0; i < prefix.bytes.length; i += 65536) queue.push(prefix.bytes.subarray(i, i + 65536))
@@ -182,7 +241,7 @@ function tick() {
   }
   if (active) pump(active)
 }
-self.onmessage = ({ data }) => {
+self.onmessage = async ({ data }) => {
   if (!data) return shutdown()
   if (data === 'clear') {
     clearTimeout(deadline)
@@ -199,6 +258,15 @@ self.onmessage = ({ data }) => {
   if (data.mode !== 'two') lanes.push('same-origin')
   source = data.source
   size = data.size
+  speedPlanData = data.plan
+  if (speedPlanData) {
+    try {
+      const modules = await Promise.all([make_eac3(),make_aac()])
+      decoder = modules[0]
+      encoder = modules[1]
+      speedAudio(decoder,encoder).close()
+    } catch { return fail() }
+  }
   net.bind(server, new tv.NetAddress('af_inet', new Uint8Array([127, 0, 0, 1]), 0))
   const bound = net.getSockName(server)
   if (Array.from(bound.bytes).join('.') !== '127.0.0.1') return fail()

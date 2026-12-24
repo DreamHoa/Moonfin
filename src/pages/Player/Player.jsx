@@ -78,6 +78,7 @@ import { getItemSecondarySubtitlePref, saveSecondarySubtitlePref, saveSubtitlePr
 import { kidsSubtitle, resolveInitialSubtitle, rewindSeek, rewindSubtitle } from './initialSubtitle.js'
 import { asServerAudioStream, directPlayAudio, resolveSeriesAudio } from './initialAudio.js'
 import { osdButtons } from './osdButtons.js'
+import { speedChoice } from './speedChoice.js'
 import { trackShortcutAction } from './trackShortcut.js'
 import { remoteShortcut } from '../../utils/keys.js'
 import { getVideoDisplayAspectRatio } from './aspectRatioUtils.js'
@@ -239,6 +240,8 @@ export default function Player(props) {
     subOn: false,
     isFavorite: false,
     zoomMode: 'fit',
+    speed: false,
+    speedBusy: false,
     qualityOn: pick(props.forceBitrate) != null,
     inParty: false,
     seeking: false,
@@ -404,6 +407,9 @@ export default function Player(props) {
     osdButtons(
       {
         isPaused: s.paused,
+        speedVisible: process.env.MOONFIN_PLAYBACK_LOG === '1' && !s.preroll && !s.inParty,
+        speed: s.speed,
+        speedBusy: s.speedBusy,
         isLive: s.isLive,
         liveRewind: !!s.liveWindow,
         atLive: isAtLive(s.liveWindow, shownPosition()),
@@ -504,6 +510,7 @@ export default function Player(props) {
     my.reopened = false
     my.slowReopened = false
     my.relayFailed = false
+    s.speed = s.speedBusy = false
     my.ending = null
     my.liveLag = null
     my.liveReadAt = 0
@@ -937,6 +944,8 @@ export default function Player(props) {
       subtitleStreams: (info.subtitleStreams || []).map(describeSubtitleStream),
     })
     engine.setZoom(s.zoomMode, my.aspect)
+    const speed = s.speed && !party.inPartyOrGroup() && !s.isLive && !s.preroll && !my.relayFailed
+      ? speedChoice(info, my.audioIndex) : null
     await engine.open({
       url: info.url,
       serverType: my.item?._serverType || session?.serverCredentials?.serverType || getServerType(),
@@ -951,13 +960,15 @@ export default function Player(props) {
       // A group that hasn't started has the stream wait on its first frame.
       hold: party.holdsStart(),
       recoverSlow: process.env.MOONFIN_PLAYBACK_LOG === '1' && settings.get('recoverSlowDirect') !== false && !my.slowReopened,
-      rangeMode: settings.get('embyMkvRequestMode'),
+      speed,
+      rangeMode: speed ? 'three' : settings.get('embyMkvRequestMode'),
       rangeSeek: process.env.MOONFIN_PLAYBACK_LOG === '1' && !my.relayFailed &&
         !party.inPartyOrGroup() && !s.preroll ? seekPrefetched : null,
       slowRetry,
       ...(tracks || {}),
     })
-    if (gone) return
+    if (gone || my.stopped || info !== my.info) return
+    if (s.speed && engine.playbackRate() !== 1.5) speedFallback()
     engine.setZoom(s.zoomMode, my.aspect)
     getHostAudioOutput().then((output) => output && serverLogger.playback('Playback: audio output', output))
   }
@@ -1038,6 +1049,7 @@ export default function Player(props) {
     try {
       if (dropRelay) {
         my.relayFailed = true
+        speedFallback()
         await reopenFile(at)
         return true
       }
@@ -2542,6 +2554,11 @@ export default function Player(props) {
   // which sends the stream again with only that track in it.
   async function selectAudio(index) {
     if (index === my.audioIndex) return
+    if (s.speedBusy) return
+    if (s.speed) {
+      await toggleSpeed()
+      if (gone || my.stopped || s.speed) return
+    }
     const streams = (my.info && my.info.audioStreams) || []
     const target = streams.find((x) => x.index === index)
     my.audioIndex = index
@@ -2633,6 +2650,37 @@ export default function Player(props) {
     const words = kidsSubtitle((my.info && my.info.subtitleStreams) || [], next.language, currentLocale(), settings.all(), my.secIndex)
     if (words && words.index !== my.subIndex) selectSubtitle(words.index)
   }
+  function speedFallback() {
+    if (!s.speed) return
+    s.speed = false
+    toast('倍速处理不可用，已切回 1×')
+  }
+  async function toggleSpeed() {
+    if (!my.info || gone || my.stopped || s.speedBusy) return
+    if (!s.speed) {
+      if (s.isLive || s.preroll || party.inPartyOrGroup() || (my.item?._serverType || getServerType()) !== 'emby')
+        return toast('倍速仅支持单人播放 Emby 影片')
+      if (!speedChoice(my.info, my.audioIndex))
+        return toast('需直放 MKV，选择 48 kHz AC3 或 EAC3 音轨，视频不超过 40 帧/秒')
+    }
+    const current = playbackGuard()
+    const at = my.pos
+    dropScrub()
+    s.speedBusy = true
+    s.speed = !s.speed
+    if (s.speed) my.relayFailed = false
+    toast(s.speed ? '正在切换到 1.5× · 立体声' : '正在恢复 1×')
+    try {
+      await reopenFile(at)
+      if (current() && !my.stopped && s.speed && engine.playbackRate() === 1.5) toast('1.5× · 立体声')
+    } catch {
+      if (!current() || my.stopped) return
+      speedFallback()
+      await onError({ kind: 'avplay', message: 'Speed change failed' })
+    } finally {
+      if (current()) s.speedBusy = false
+    }
+  }
   function onOsdAction(action) {
     bumpOsd()
     if (action === 'playPause') togglePlay()
@@ -2654,6 +2702,7 @@ export default function Player(props) {
     else if (action === 'guide') openGuide()
     else if (action === 'record') openRecord()
     else if (action === 'zoom') toggleZoom()
+    else if (action === 'speed') toggleSpeed()
     else if (action === 'jumpToLive') jumpToLive()
     else if (action === 'favorite') toggleFavorite()
     // The party's chat bar and people panel are the layer's, and the controls hide under them as under any modal.
@@ -3352,7 +3401,7 @@ export default function Player(props) {
       if (b) my.reconnect.interrupted()
     }),
     engine.on('ended', () => onEnded()),
-    engine.on('relayFallback', () => { my.relayFailed = true }),
+    engine.on('relayFallback', () => { my.relayFailed = true; speedFallback() }),
     engine.on('slowDirect', async (at) => {
       // Reopen only the existing direct URL. No replanning, quality change or new server session.
       if (gone || my.stopped || my.closing || my.slowReopened || my.handlingError || my.triedTranscode ||

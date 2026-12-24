@@ -19,6 +19,8 @@
     "dev": "node scripts/vite.mjs webos modern"
   },
   "dependencies": {
+    "@audio/decode-eac3": "1.0.0",
+    "@audio/encode-aac-fdk": "1.0.0",
     "@solidjs/router": "0.16.3",
     "@solidtv/renderer": "1.10.2",
     "@solidtv/solid": "1.6.8",

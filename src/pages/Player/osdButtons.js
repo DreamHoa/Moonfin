@@ -119,5 +119,10 @@ export const osdButtons = (f, s) => {
       { order, hidden, catalogue: OSD_BUTTONS }
     ))
   }
+  if (!f.isLive && f.speedVisible) bottom.unshift({
+    id: 'speed', action: 'speed', icon: 'speed_rounded',
+    label: f.speedBusy ? '正在切换倍速' : f.speed ? '1.5× · 恢复原速' : '1× · 切换到 1.5×',
+    active: !!f.speed, disabled: !!f.speedBusy,
+  })
   return { top, bottom }
 }

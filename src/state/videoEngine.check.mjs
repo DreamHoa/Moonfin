@@ -197,12 +197,26 @@ globalThis.__platform = 'tizen'
     await engine.stop()
   }
   assert.deepEqual(modes, ['three', 'three', 'split', 'two'])
+  const originalRelay = globalThis.__relay
+  globalThis.__relay = (url, size, fail, mode, speed) => ({
+    url: 'http://127.0.0.1:12345/speed', speed: !!speed, close() {},
+  })
+  await engine.open({ ...opts, startSeconds: 90, speed: { ordinal: 0 } })
+  assert.equal(engine.playbackRate(), 1.5)
+  assert.equal(engine.duration(), 8100)
+  assert.deepEqual(av.calls.filter(c => c[0] === 'seek').at(-1), ['seek', 60000, 'IDLE'])
+  av.listener.oncurrentplaytime(62000)
+  assert.equal(engine.currentTime(), 93, 'subtitle and progress clock remain in title seconds')
+  await engine.stop()
+  globalThis.__relay = originalRelay
   const buffers = []
   av.setBufferingParam = (_, unit, seconds) => buffers.push(seconds)
   av.calls.length = 0
   av.getCurrentTime = () => 56199
   const ticks = named('time').length
   await engine.open({ ...opts, startSeconds: 60, pausedReload: true })
+  assert.equal(engine.playbackRate(), 1)
+  assert.equal(engine.duration(), 5400)
   assert.equal(named('held').at(-1)[1], 56.199, 'paused subtitles follow the prepared frame')
   assert.equal(named('time').length, ticks, 'preparing a frame does not advance playback')
   old.onstreamcompleted()

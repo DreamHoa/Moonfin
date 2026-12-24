@@ -488,7 +488,8 @@ let nativeSub = null
 let pendingTracks = null
 let cueTimer = null
 
-const avStreamMs = (titleMs) => Math.max(0, titleMs - line.offset * 1000)
+const avStreamMs = (titleMs) => Math.round(Math.max(0, titleMs - line.offset * 1000) / (line.rate || 1))
+export const playbackRate = () => mode === 'avplay' && relay?.speed ? 1.5 : 1
 
 // AVPlay shapes its letterbox from the decoded frame, so anamorphic rips come out squeezed. Fit
 // hands it a box of the shape the stream declares instead. The rect goes after the method, which
@@ -648,7 +649,7 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow, noTranscode) => {
     if (embyFile && (polling || waitedMs >= 3000)) {
       // AVPlay can stop delivering time callbacks. Only fall back if its own clock
       // also stopped. Never substitute zero for a failed read or roll back a seek.
-      const ms = tz.avplayClockMs()
+      const ms = tz.avplayClockMs() * line.rate
       if (ms != null && ms / 1000 > at) {
         if (!polling) serverLogger.playback('Playback: AVPlay clock advanced without a time callback', { waitedMs })
         polling = true
@@ -661,7 +662,8 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow, noTranscode) => {
       }
     }
     const retryDirect = !!relay || (embyFile && advanced && (noTranscode || bufferedSince(movedFrom)))
-    if (waitedMs < (retryDirect ? 15000 : STALL_MS)) return
+    const grace = line.rate > 1 && !advanced ? 35000 : 15000
+    if (waitedMs < (retryDirect ? grace : STALL_MS)) return
     clearInterval(id)
     lastError = { code: null, message: 'stalled' }
     recording?.event('stall', waitedMs)
@@ -695,18 +697,23 @@ const openAvplay = async (o) => {
   // Embedded subtitles need a seek after play, which can block a local server.
   let rejectRelay
   if (embyFile && o.rangeSeek && ['three', 'split', 'two'].includes(o.rangeMode) &&
-      !o.nativeSub && !source.LiveStreamId && /^mkv$/i.test(source.Container)) {
+      (!o.nativeSub || o.speed) && !source.LiveStreamId && /^mkv$/i.test(source.Container)) {
     const failed = () => {
       if (!avActive(mine)) return
       if (rejectRelay) rejectRelay(new Error('Local read failed'))
       else avError('PLAYER_ERROR_CONNECTION_FAILED')
     }
     const local = await import('../platform/tizen/rangeRelay.js')
-      .then(({ startRangeRelay }) => startRangeRelay(url, source.Size, failed, o.rangeMode)).catch(() => null)
+      .then(({ startRangeRelay }) => startRangeRelay(url, source.Size, failed, o.rangeMode, o.speed)).catch(() => null)
     if (mine !== gen) return local?.close()
     relay = local
   }
   line.rangeSeek = relay ? o.rangeSeek : null
+  if (relay?.speed) {
+    line.rate = 1.5
+    // Only the selected track remains in the accelerated file.
+    if (pendingTracks) pendingTracks.audioApplied = true
+  } else if (o.speed && o.nativeSub && relay) throw Error('Speed unavailable')
   recording = journal?.start(embyFile, source.Bitrate, (o.startSeconds || 0) * 1000, vs)
   if (relay) {
     recording?.event('parallel', o.rangeMode === 'two' ? 2 : 3)
@@ -717,8 +724,8 @@ const openAvplay = async (o) => {
   avSeekAt = 0
   applyAvDisplay()
   const buffering = tz.avplaySetBufferingParams({
-    bitrate: source.Bitrate,
-    ...(embyFile ? { initialSeconds: 10, resumeSeconds: 8 } : {}),
+    bitrate: line.rate > 1 ? Math.ceil(source.Bitrate * line.rate) : source.Bitrate,
+    ...(line.rate > 1 ? { initialSeconds: 5, resumeSeconds: 4 } : embyFile ? { initialSeconds: 10, resumeSeconds: 8 } : {}),
   })
   serverLogger.playback('Playback: opening the stream', { playMethod: o.playMethod, hls: isHls, buffering })
   // AVPlay turns some transcode endpoints away with the system User-Agent.
@@ -759,7 +766,7 @@ const openAvplay = async (o) => {
       startSeek = resumeSeek = { recover: recoverResume }
     }
     if (isTranscode && isHls) deferredMs = ms
-    else if (o.nativeSub || !tz.avplaySeekIdle(avStreamMs(ms), onRefused)) {
+    else if ((o.nativeSub && !relay?.speed) || !tz.avplaySeekIdle(avStreamMs(ms), onRefused)) {
       if (relay) throw new Error('Local IDLE seek unavailable')
       postPlayMs = ms
     }
@@ -877,7 +884,7 @@ const openAvplay = async (o) => {
       }
       // Until the start's own seek lands, AVPlay reports the file's first moments. The player would take
       // those for the viewer's place, and a reopen or a progress report would lose it.
-      if (!startSeek) avTime = streamMs / 1000 + line.offset
+      if (!startSeek) avTime = streamMs * line.rate / 1000 + line.offset
       if (!moved && tz.avplayGetState() === 'PLAYING') {
         const advanced = avLastMs != null && streamMs > avLastMs
         avLastMs = streamMs
@@ -939,7 +946,7 @@ const openAvplay = async (o) => {
   const durMs = tz.avplayGetDuration() || 0
   serverLogger.playback('Playback: stream prepared', { waitedMs: Date.now() - prepAt, durationMs: durMs })
   // A Silo copy's playlist lists only what Silo has made so far, so the title's runtime stands.
-  avDuration = line.viaServer && line.runTime > 1 ? line.runTime : durMs > 0 ? durMs / 1000 + line.offset : 0
+  avDuration = line.viaServer && line.runTime > 1 ? line.runTime : durMs > 0 ? durMs * line.rate / 1000 + line.offset : 0
   emit('duration', avDuration)
   // A network stream opens on a moving picture when play waits for the first buffer fill, capped
   // since the event isn't guaranteed.
@@ -993,7 +1000,7 @@ const openAvplay = async (o) => {
     if (o.hold) emit('held')
     else {
       const frameMs = startSeek || deferredMs != null ? null : tz.avplayClockMs()
-      emit('held', frameMs > 0 ? frameMs / 1000 + line.offset : avTime)
+      emit('held', frameMs > 0 ? frameMs * line.rate / 1000 + line.offset : avTime)
     }
     return
   }
@@ -1038,6 +1045,7 @@ export const open = async (opts, recovery) => {
   clearTimeout(cueTimer)
   const source = opts.mediaSource || {}
   line = {
+    rate: 1,
     rangeSeek: reopeningRelay ? opts.rangeSeek : null,
     offset: (source.SiloTimelineOffsetTicks || 0) / 10000000,
     viaServer: source.SiloSeeksThroughServer === true,
@@ -1079,7 +1087,7 @@ export const open = async (opts, recovery) => {
         if (relay) {
           recording?.event('parallelFallback')
           emit('relayFallback')
-          return open({ ...opts, rangeSeek: null }, recovery)
+          return open({ ...opts, rangeSeek: null, speed: null }, recovery)
         }
         recording?.event('startFailed')
         finishRecording()
@@ -1397,16 +1405,17 @@ export const suspend = () => {
     paused()
   }
   const positionMs = avStreamMs(avTime * 1000)
+  const speed = line.rate > 1
   const suspended = avReady && !!line.url && tz.avplaySuspend()
   if (suspended) {
     closeRelay()
     line.rangeSeek = null
   }
-  return { url: line.url, positionMs, wasPlaying, suspended }
+  return { url: line.url, positionMs, wasPlaying, suspended, ...(speed ? { speed } : {}) }
 }
 
 export const restore = async (s) => {
-  if (mode !== 'avplay' || !tz || !s || !s.suspended) return false
+  if (mode !== 'avplay' || !tz || !s || !s.suspended || s.speed) return false
   const ok = await tz.avplayRestore(s.url, s.positionMs)
   if (ok && s.wasPlaying) play()
   return ok
