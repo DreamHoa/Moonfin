@@ -14,6 +14,7 @@ import { initPgsCanvasRenderer, disposePgsRenderer } from '../../utils/pgsRender
 import { waitForAssReady } from '../../utils/assRendererReady.js'
 import { createInBandPgsSource } from '../../utils/mkvPgsSource.js'
 import { createSupWindowRenderer } from './supWindow.js'
+import { indexedPgsRenderer } from './indexedPgsRenderer.js'
 import * as playback from '../../services/playback.js'
 import { subtitleCanvas, subtitleRect, on as onEngine } from '../../state/videoEngine.js'
 
@@ -33,6 +34,7 @@ export const stop = () => {
   if (ass || pgs) clearAssCanvas(subtitleCanvas())
   ass = null
   pgs = null
+  pgsStream = null
 }
 
 // Resolves true once the track draws. A newer start or a stop in between throws this one away.
@@ -75,12 +77,16 @@ const answerFetch = (url, readable) => {
 // An embedded PGS track read out of the file near the playhead, so the server never has to read the whole file
 // to extract it. Drawn on the canvas at the player's clock.
 let clock = 0
+// Each negotiated track owns its index. Rewinding creates a fresh decoder and cursor.
+const inBandIndexes = new WeakMap()
 const startInBandPgs = async (canvas, stream, at) => {
+  if (!inBandIndexes.has(stream.inBand)) inBandIndexes.set(stream.inBand, {})
   const source = createInBandPgsSource({
     streamUrl: stream.inBand.streamUrl,
     subtitleOrdinal: stream.inBand.ordinal,
     getTime: () => clock,
     startTime: at,
+    indexCache: inBandIndexes.get(stream.inBand),
   })
   if (!source) return null
   preparingPgs = source
@@ -99,15 +105,7 @@ const startInBandPgs = async (canvas, stream, at) => {
     } finally {
       restore()
     }
-    return {
-      renderAtTimestamp: (t) => r.renderAtTimestamp(t),
-      // libpgs can't rewind past what it has parsed, so a seek back behind it needs a new renderer.
-      needsRestart: (t) => source.needsRestart(t),
-      dispose: () => {
-        source.dispose()
-        r.dispose()
-      },
-    }
+    return indexedPgsRenderer(r, source, at)
   } catch (e) {
     source.dispose()
     return null

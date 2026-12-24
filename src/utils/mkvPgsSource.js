@@ -53,7 +53,8 @@ const SUBTITLE_TRACK_TYPE = 17;
 const SUP_FRAME_HEADER_BYTES = 10;
 const SUP_PTS_UNITS_PER_MS = 90;
 const HEAD_BYTES = 64 * 1024;
-const BLOCK_PROBE_BYTES = 64;
+// Most display sets fit in one bounded read, saving a second round trip.
+const BLOCK_PROBE_BYTES = 32 * 1024;
 const MAX_CUES_PER_BATCH = 64;
 const READ_CONCURRENCY = 4;
 const POLL_INTERVAL_MS = 100;
@@ -332,8 +333,8 @@ const inflate = (bytes) => unzlibSync(bytes);
  * track that isn't PGS or a layout this reader gets wrong shows up as a fallback rather
  * than as missing or garbage subtitles.
  */
-export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, startTime = 0, lookaheadSeconds = 15}) => {
-	if (!streamUrl || typeof subtitleOrdinal !== 'number' || subtitleOrdinal < 0) return null;
+export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, startTime = 0, lookaheadSeconds = 15, indexCache}) => {
+	if (!streamUrl || typeof subtitleOrdinal !== 'number' || subtitleOrdinal < 0 || typeof ReadableStream !== 'function') return null;
 
 	let header = null;
 	let trackNumber = 0;
@@ -347,9 +348,14 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 	let compressionSettings = null;
 	const clusterDataOffsets = new Map();
 	const pending = new Set();
+	const unitReads = new Map();
+	const failedCues = new Set();
+	let lastDeliveredCue = -1;
 	const dispose = () => {
 		disposed = true;
 		for (const cancel of pending) cancel();
+		unitReads.clear();
+		failedCues.clear();
 		clusterDataOffsets.clear();
 		cues = [];
 	};
@@ -414,12 +420,19 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 	const clusterDataOffset = async (clusterPosition) => {
 		const cached = clusterDataOffsets.get(clusterPosition);
 		if (cached !== undefined) return cached;
-		const clusterStart = header.segmentDataOffset + clusterPosition;
-		const clusterHeader = readElementHeader(await fetchRange(clusterStart, clusterStart + 15), 0);
-		if (!clusterHeader || clusterHeader.id !== ID.Cluster) throw new Error(`no cluster at ${clusterStart}`);
-		const value = clusterStart + clusterHeader.headerLength;
-		clusterDataOffsets.set(clusterPosition, value);
-		return value;
+		const lookup = (async () => {
+			const clusterStart = header.segmentDataOffset + clusterPosition;
+			const clusterHeader = readElementHeader(await fetchRange(clusterStart, clusterStart + 15), 0);
+			if (!clusterHeader || clusterHeader.id !== ID.Cluster) throw new Error(`no cluster at ${clusterStart}`);
+			return clusterStart + clusterHeader.headerLength;
+		})();
+		clusterDataOffsets.set(clusterPosition, lookup);
+		try {
+			return await lookup;
+		} catch (err) {
+			clusterDataOffsets.delete(clusterPosition);
+			throw err;
+		}
 	};
 
 	const readAccessUnit = async (cue) => {
@@ -477,62 +490,147 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 		return accessUnitToSup(unit.timeMs, payload);
 	};
 
-	const prepare = async () => {
-		header = parseHeader(await fetchRange(0, HEAD_BYTES - 1));
-		if (!header.tracks.length || header.cuesOffset === null) return false;
-		const subtitleTracks = header.tracks.filter((entry) => entry.type === SUBTITLE_TRACK_TYPE);
-		const track = subtitleTracks[subtitleOrdinal];
-		if (!track || track.codec !== PGS_CODEC_ID || track.unsupportedEncoding) return false;
-		// zlib and header stripping are both cheap to undo here. bzip2 and lzo are rare and fall back
-		// to the server's extractor instead.
-		if (track.compressionAlgorithm !== null && track.compressionAlgorithm !== 0 && track.compressionAlgorithm !== 3) return false;
-		trackNumber = track.number;
-		compressionAlgorithm = track.compressionAlgorithm;
-		compressionSettings = track.compressionSettings;
-		timestampScale = header.timestampScale / 1000000;
-		cues = await readCues(header.cuesOffset);
-		// A cue with no relative position names only the cluster, not where the block sits in it.
-		if (!cues.length || cues.some((cue) => cue.relativePosition === null)) return false;
-		// Read one access unit up front, so a layout this reader gets wrong falls back before anything shows.
-		// mkvmerge and FFmpeg put a whole display set in each block, so it has to end with the end segment.
-		const frames = toSupFrames(await readAccessUnit(cues[0]));
-		return frames.length > 0 && frames[frames.length - 1][SUP_FRAME_HEADER_BYTES] === PGS_END_SEGMENT;
+	const loadUnit = (cue) => {
+		let pending = unitReads.get(cue);
+		if (!pending) {
+			pending = readAccessUnit(cue).then(toSupFrames);
+			// Prefetch failures are consumed later by readCue, after bounded retries.
+			pending.catch(() => {});
+			unitReads.set(cue, pending);
+		}
+		return pending;
 	};
 
-	const readBatch = async (targetMs, nowMs) => {
+	const cueIndexAt = (targetMs) => {
+		let left = 0;
+		let right = cues.length;
+		while (left < right) {
+			const middle = Math.floor((left + right) / 2);
+			if (cueMs(middle) <= targetMs) left = middle + 1;
+			else right = middle;
+		}
+		return left - 1;
+	};
+
+	// Put the cursor on the last cue at or before the target, including its clear composition.
+	const arm = (targetMs) => {
+		nextCue = Math.max(0, cueIndexAt(targetMs));
+		servedFromMs = cues.length ? Math.min(cueMs(nextCue), targetMs) : targetMs;
+	};
+
+	const prepareContext = async () => {
+		unitReads.clear();
+		// Fetch imminent data while resolving older dependencies, rather than putting
+		// a short destination subtitle behind several sequential context requests.
+		for (let ahead = 1; ahead <= 2 && nextCue + ahead < cues.length; ahead++) loadUnit(cues[nextCue + ahead]);
+		let first = nextCue;
+		for (let count = 0; count < 64 && !disposed; count++, first--) {
+			const cue = cues[first];
+			const frames = await loadUnit(cue);
+			const composition = frames.find((frame) => frame[SUP_FRAME_HEADER_BYTES] === 0x16);
+			if (!composition || composition.length < SUP_FRAME_HEADER_BYTES + 3 + 11 ||
+				frames[frames.length - 1]?.[SUP_FRAME_HEADER_BYTES] !== PGS_END_SEGMENT) return false;
+			if (disposed) return false;
+			// A blank target followed by an independent acquisition needs no older
+			// pixels. Verify that next set before paying for a previous epoch: otherwise
+			// the extra round trip can consume the entire first short subtitle.
+			if (first === nextCue && composition[SUP_FRAME_HEADER_BYTES + 3 + 7] === 0 &&
+				composition[SUP_FRAME_HEADER_BYTES + 3 + 10] === 0 && first + 1 < cues.length) {
+				const following = await loadUnit(cues[first + 1]).catch(() => []);
+				const next = following.find(frame => frame[SUP_FRAME_HEADER_BYTES] === 0x16);
+				if (next?.length >= SUP_FRAME_HEADER_BYTES + 3 + 11 && next[SUP_FRAME_HEADER_BYTES + 3 + 7] !== 0 &&
+					following[following.length - 1]?.[SUP_FRAME_HEADER_BYTES] === PGS_END_SEGMENT) return true;
+			}
+			// Normal compositions reuse earlier definitions. Keep every display set
+			// back to an acquisition/epoch, or to context already held by this decoder.
+			if (composition[SUP_FRAME_HEADER_BYTES + 3 + 7] !== 0 || first === lastDeliveredCue + 1 && lastDeliveredCue >= 0) {
+				nextCue = first;
+				servedFromMs = Math.min(servedFromMs, cueMs(first));
+				return true;
+			}
+			if (first === 0) return false;
+		}
+		return false;
+	};
+
+	const prepare = async () => {
+		const cached = indexCache?.value;
+		if (cached?.streamUrl === streamUrl && cached.subtitleOrdinal === subtitleOrdinal) {
+			({header, trackNumber, timestampScale, cues, compressionAlgorithm, compressionSettings} = cached);
+		} else {
+			header = parseHeader(await fetchRange(0, HEAD_BYTES - 1));
+			if (!header.tracks.length || header.cuesOffset === null) return false;
+			const subtitleTracks = header.tracks.filter((entry) => entry.type === SUBTITLE_TRACK_TYPE);
+			const track = subtitleTracks[subtitleOrdinal];
+			if (!track || track.codec !== PGS_CODEC_ID || track.unsupportedEncoding) return false;
+			// zlib and header stripping are both cheap to undo here. bzip2/lzo are rare
+			// and deliberately fall back to Jellyfin's extractor instead.
+			if (track.compressionAlgorithm !== null && track.compressionAlgorithm !== 0 && track.compressionAlgorithm !== 3) return false;
+			trackNumber = track.number;
+			compressionAlgorithm = track.compressionAlgorithm;
+			compressionSettings = track.compressionSettings;
+			timestampScale = header.timestampScale / 1000000;
+			cues = await readCues(header.cuesOffset);
+			// A cue with no relative position names only the cluster, not where the block sits in it.
+			if (!cues.length || cues.some((cue) => cue.relativePosition === null)) return false;
+			// The index is immutable; a new decoder only needs a new cursor and target data.
+			if (disposed) return false;
+			if (indexCache) indexCache.value = {streamUrl, subtitleOrdinal, header, trackNumber, timestampScale, cues, compressionAlgorithm, compressionSettings};
+		}
+		// Read one access unit up front, so a layout this reader gets wrong falls back before anything shows.
+		// mkvmerge and FFmpeg put a whole display set in each block, so it has to end with the end segment.
+		arm(Math.max(0, startTime || 0) * 1000);
+		return prepareContext();
+	};
+
+	const readCue = async (cue) => {
+		try {
+			return await loadUnit(cue);
+		} catch {
+			// fetchRange already retries. One unavailable cue must not stall the entire batch forever.
+			if (!disposed) console.warn('[PgsRenderer] Skipped unavailable in-band subtitle at', cue.time * timestampScale);
+			return [];
+		} finally {
+			unitReads.delete(cue);
+		}
+	};
+
+	const readBatch = async (targetMs, controller) => {
+		const from = nextCue;
 		const batch = [];
 		while (nextCue < cues.length && batch.length < MAX_CUES_PER_BATCH && cueMs(nextCue) <= targetMs) {
 			batch.push(cues[nextCue++]);
 		}
-		// libpgs only draws a display set once a later one is loaded, so one always sits past the playhead.
-		if (nextCue < cues.length && nextCue > 0 && cueMs(nextCue - 1) <= nowMs) batch.push(cues[nextCue++]);
-		if (!batch.length) return null;
-		const frames = [];
-		for (let i = 0; i < batch.length; i += READ_CONCURRENCY) {
-			if (disposed) return null;
-			const reads = batch.slice(i, i + READ_CONCURRENCY).map((cue) => readAccessUnit(cue).then(toSupFrames).catch((err) => {
-				if (disposed) return [];
-				// Skipping one subtitle beats erroring the stream, which stops libpgs for the rest of playback.
-				console.warn('[PgsRenderer] Skipped an in-band subtitle:', err);
-				return [];
-			}));
-			for (const unitFrames of await Promise.all(reads)) frames.push(...unitFrames);
+		// libpgs peeks a byte into the following block before publishing a display
+		// set, and its timestamp lookup also needs a published later composition.
+		// Two sets beyond the window satisfy both requirements, including long gaps.
+		if (batch.length) {
+			for (let ahead = 0; ahead < 2 && nextCue < cues.length; ahead++) batch.push(cues[nextCue++]);
 		}
-		return concat(frames);
+		if (!batch.length) return null;
+		let delivered = false;
+		for (let i = 0; i < batch.length; i += READ_CONCURRENCY) {
+			if (disposed) return delivered;
+			const group = batch.slice(i, i + READ_CONCURRENCY);
+			const reads = group.map(readCue);
+			// Preserve timestamp order without holding current data behind future requests.
+			for (let j = 0; j < reads.length; j++) {
+				const frames = await reads[j];
+				if (disposed) return delivered;
+				const cueIndex = from + i + j;
+				if (frames.length) {
+					controller.enqueue(concat(frames));
+					lastDeliveredCue = cueIndex;
+					delivered = true;
+				} else {
+					failedCues.add(cueIndex);
+				}
+			}
+		}
+		return delivered;
 	};
 
-	// Put the cursor on the last cue at or before `targetMs`, which is the subtitle on screen there.
-	const arm = (targetMs) => {
-		let index = 0;
-		while (index < cues.length && cueMs(index) <= targetMs) index++;
-		nextCue = Math.max(0, index - 1);
-		servedFromMs = cues.length ? Math.min(cueMs(nextCue), targetMs) : targetMs;
-	};
-
-	const ready = prepare().then((ok) => {
-		if (ok) arm(Math.max(0, startTime || 0) * 1000);
-		return ok;
-	});
+	const ready = prepare();
 	// A pull that never runs would otherwise leave this rejection unhandled.
 	ready.catch(() => {});
 
@@ -553,21 +651,29 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 			const time = getTime();
 			const nowMs = (Number.isFinite(time) ? time : 0) * 1000;
 			// After a seek forward, everything between the cursor and the playhead is already over.
-			if (nextCue < cues.length && cueMs(nextCue) < nowMs - FORWARD_JUMP_MS) arm(nowMs);
-			const bytes = await readBatch(nowMs + lookaheadSeconds * 1000, nowMs);
+			if (nextCue + 1 < cues.length && cueMs(nextCue + 1) <= nowMs && cueMs(nextCue) < nowMs - FORWARD_JUMP_MS) {
+				arm(nowMs);
+				// A damaged target cannot supply decoder context. Skip to the next
+				// independent display set without killing libpgs's stream.
+				let ok = false;
+				try { ok = await prepareContext(); } catch { /* unavailable target */ }
+				if (disposed) return controller.close();
+				if (!ok) {
+					failedCues.add(nextCue++);
+					continue;
+				}
+			}
+			const delivered = await readBatch(nowMs + lookaheadSeconds * 1000, controller);
 			if (disposed) {
 				controller.close();
 				return;
 			}
-			if (bytes?.length) {
-				controller.enqueue(bytes);
-				return;
-			}
+			if (delivered) return;
 			if (nextCue >= cues.length) {
 				controller.close();
 				return;
 			}
-			if (!bytes) await delay(POLL_INTERVAL_MS);
+			await delay(POLL_INTERVAL_MS);
 		}
 	};
 
@@ -581,9 +687,22 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 	return {
 		readable,
 		ready,
-		/** True when the time moved back before the data libpgs holds, which only a new renderer can fix. */
-		needsRestart(timeSeconds) {
-			return timeSeconds * 1000 < servedFromMs - RESTART_TOLERANCE_MS;
+		cueTimestampAt(timeSeconds) {
+			const index = cueIndexAt(timeSeconds * 1000);
+			return index < 0 ? undefined : Math.round(cueMs(index) * SUP_PTS_UNITS_PER_MS) >>> 0;
+		},
+		needsRestart(timeSeconds, previousSeconds) {
+			const timeMs = timeSeconds * 1000;
+			if (timeMs < servedFromMs - RESTART_TOLERANCE_MS) return true;
+			// Restart on a large forward seek before the next pull to drop stale reads.
+			if (timeMs > previousSeconds * 1000 + FORWARD_JUMP_MS && nextCue < cues.length && cueMs(nextCue) < timeMs - FORWARD_JUMP_MS) return true;
+			if (!(timeMs < previousSeconds * 1000 - RESTART_TOLERANCE_MS)) return false;
+			// The decoder stream is append-only. A rewind into or before a skipped cue
+			// needs a fresh stream even when the surrounding timestamps are buffered.
+			for (const index of failedCues) {
+				if (index + 1 === cues.length || timeMs < cueMs(index + 1)) return true;
+			}
+			return false;
 		},
 		dispose
 	};
