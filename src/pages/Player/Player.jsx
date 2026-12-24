@@ -119,7 +119,7 @@ import { shellApp } from '../../state/shell/shellState.js'
 import { wake } from '../../state/shell/idle.js'
 import { setPlayerControls } from '../../services/remoteControl.js'
 import { errorStep } from './playbackFallback.js'
-import { probeFileSrt } from './fileSubtitles.js'
+import { finishFileSrt, probeFileSrt } from './fileSubtitles.js'
 import { createServerSeek } from './serverSeek.js'
 import { pointerMoves } from '../../app/pointer.js'
 import { AT_LIVE_SECONDS, isAtLive, liveWindowFor, nextLiveWindow } from './liveWindow.js'
@@ -496,6 +496,8 @@ export default function Player(props) {
     my.burnIn = null
     my.nativeSub = false
     my.reopened = false
+    my.slowReopened = false
+    my.relayFailed = false
     my.ending = null
     my.liveLag = null
     my.liveReadAt = 0
@@ -782,7 +784,7 @@ export default function Player(props) {
         const probe = await probeFileSrt(choice, playback.fetchSubtitleData)
         if (mine !== my.startGen || gone) return
         my.nativeSub = probe.native
-        my.askedCues = probe.cues && { index: choice.index, cues: probe.cues }
+        my.askedCues = probe.cues && { index: choice.index, cues: probe.cues, delivery: probe.delivery }
       }
       // Wait for ASS/SSA: the track's renderer gets up to 15 s before the stream starts, so the first lines aren't
       // missed.
@@ -934,9 +936,9 @@ export default function Player(props) {
       forceHlsJs: my.forceHlsJs,
       // A group that hasn't started has the stream wait on its first frame.
       hold: party.holdsStart(),
-      recoverSlow: process.env.MOONFIN_PLAYBACK_LOG === '1' && settings.get('recoverSlowDirect') !== false && !my.reopened,
+      recoverSlow: process.env.MOONFIN_PLAYBACK_LOG === '1' && settings.get('recoverSlowDirect') !== false && !my.slowReopened,
       rangeMode: settings.get('embyMkvRequestMode'),
-      rangeSeek: process.env.MOONFIN_PLAYBACK_LOG === '1' && !my.reopened &&
+      rangeSeek: process.env.MOONFIN_PLAYBACK_LOG === '1' && !my.relayFailed &&
         !party.inPartyOrGroup() && !s.preroll ? seekPrefetched : null,
       slowRetry,
       ...(tracks || {}),
@@ -1030,7 +1032,7 @@ export default function Player(props) {
       })
       if (mine !== my.startGen || gone) return null
       if (!info || !info.url) return false
-      await restart(info, at, paused ? { ...keptTracks(info), hold: true } : undefined)
+      await restart(info, at, paused ? { ...keptTracks(info), pausedReload: true } : undefined)
       return true
     } catch (e) {
       if (playback.isEndedOnServer(e)) return null
@@ -1047,7 +1049,7 @@ export default function Player(props) {
     if (mine !== my.startGen || gone) return
     if (!info || !info.url) throw new Error('Silo gave no stream to reopen')
     my.pos = sec
-    await restart(info, sec, wasPaused ? { ...keptTracks(info), hold: true } : undefined)
+    await restart(info, sec, wasPaused ? { ...keptTracks(info), pausedReload: true } : undefined)
   }
   function canReconnect() {
     return !s.isLive && engine.hasMoved() && ((my.item && my.item._serverType) || getServerType()) === 'silo'
@@ -1840,18 +1842,30 @@ export default function Player(props) {
     // A newer load or a cleared drawing drops this fetch, even when the index stays the same.
     const gen = ++my.cueGen
     // The start may have asked for this track already.
-    const asked = my.askedCues
+    const mine = my.startGen
+    const asked = my.askedCues?.index === index ? my.askedCues : null
     my.askedCues = null
-    const data = await trackFetch(asked && asked.index === index ? asked.cues : playback.fetchSubtitleData(stream))
+    let data = await trackFetch(asked ? asked.cues : playback.fetchSubtitleData(stream))
     // A burned-in track isn't drawn here as well, even when a stopped ASS load falls back to cues.
-    if (my.subIndex !== index || gen !== my.cueGen || my.burnIn === index) return
+    const current = () => !gone && !my.stopped && mine === my.startGen && my.subIndex === index && gen === my.cueGen && my.burnIn !== index
+    if (!current()) return
+    const triedNative = asked && !data
+    if (triedNative) {
+      data = await finishFileSrt(asked.delivery, current, () => drawFromFile(stream), () => {
+        engine.silenceNativeSubtitles()
+        stream.isEmbeddedNative = false
+        my.nativeSub = false
+      })
+      if (!current() || my.nativeSub) return
+    }
     my.cues = Array.isArray(data?.TrackEvents) && data.TrackEvents.length ? data.TrackEvents.slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks) : null
     if (!my.cues) {
-      if (drawFromFile(stream)) return
+      if (!triedNative && drawFromFile(stream)) return
       serverLogger.error(serverLogger.LOG_CATEGORIES.PLAYBACK, 'Subtitle: fetching text track failed', { stream: describeSubtitleStream(stream) })
       if (!quiet) toast($L('Subtitles could not be loaded'))
       return false
     }
+    updateCue(my.pos)
   }
   // A server that can't take text tracks out of the file, like Remux with a remote source, leaves AVPlay to draw them
   // from the file it's playing. Remember only a track AVPlay actually accepted.
@@ -2024,7 +2038,14 @@ export default function Player(props) {
   }
   async function startPgs(stream, quiet) {
     const index = stream.index
-    if (await bitmapSubs.startPgs(stream, my.pos - my.subDelay)) bitmapSubs.tick(my.pos - my.subDelay)
+    const tryNative = stream.nativePgsFallback ? () => {
+      const streams = my.info?.subtitleStreams
+      if (gone || my.subIndex !== index || !streams?.includes(stream) || !engine.usesAvplay()) return false
+      if (!engine.selectNativeSubtitle(stream, streams)) return false
+      my.nativeSub = true
+      return true
+    } : null
+    if (await bitmapSubs.startPgs(stream, my.pos - my.subDelay, tryNative)) bitmapSubs.tick(my.pos - my.subDelay)
     else {
       if (my.subIndex === index) {
         serverLogger.error(serverLogger.LOG_CATEGORIES.PLAYBACK, "Subtitle: pgs renderer didn't start", { stream: describeSubtitleStream(stream) })
@@ -2365,7 +2386,7 @@ export default function Player(props) {
       my.burnIn = added && added.isBurnIn ? index : null
       closePanel()
       closed = true
-      await restart(info, at, engine.isPaused() ? { ...keptTracks(info), hold: true } : undefined)
+      await restart(info, at, engine.isPaused() ? { ...keptTracks(info), pausedReload: true } : undefined)
     } catch (e) {
       if (playback.isEndedOnServer(e) || mine !== my.startGen || gone) return null
       // The search shows what this returns, unless it's already closed.
@@ -2982,6 +3003,7 @@ export default function Player(props) {
       type: err.type,
       stalled: err.kind === 'stall',
       retryDirect: err.retryDirect === true,
+      relayFailed: !!err.relay && !my.relayFailed,
       played: engine.hasMoved() || err.relay,
       skipTo: s.preroll ? my.list[my.listPos + 1] : null,
       audioOnly: !!source && !(source.MediaStreams || []).some((x) => x.Type === 'Video'),
@@ -3013,7 +3035,8 @@ export default function Player(props) {
     if (!tizen) notePlaybackError(err, source, info.playMethod)
     try {
       if (step.step === 'reopen') {
-        my.reopened = true
+        if (step.dropRelay) my.relayFailed = true
+        else my.reopened = true
         if ((await reloadHere()) !== false) return
       }
       if (step.step === 'reopen' || step.step === 'transcode') {
@@ -3171,7 +3194,7 @@ export default function Player(props) {
     try {
       if (await engine.seekInRelay(at)) return
       if (gone || my.stopped || mine !== my.startGen) return
-      await openInfo(my.info, at, { ...keptTracks(my.info), hold: engine.isPaused() })
+      await openInfo(my.info, at, { ...keptTracks(my.info), pausedReload: engine.isPaused() })
     } catch {
       if (!gone && mine === my.startGen) onError({ kind: 'avplay', message: 'Direct seek failed' })
     } finally {
@@ -3293,14 +3316,15 @@ export default function Player(props) {
       if (b) my.reconnect.interrupted()
     }),
     engine.on('ended', () => onEnded()),
+    engine.on('relayFallback', () => { my.relayFailed = true }),
     engine.on('slowDirect', async (at) => {
       // Reopen only the existing direct URL. No replanning, quality change or new server session.
-      if (gone || my.stopped || my.closing || my.reopened || my.handlingError || my.triedTranscode ||
+      if (gone || my.stopped || my.closing || my.slowReopened || my.handlingError || my.triedTranscode ||
           !my.info || my.info.playMethod !== playback.PlayMethod.DirectPlay || !my.info.url ||
           s.loading || s.error || s.paused || s.buffering || s.isLive || s.preroll || party.isInGroup() ||
           my.held || s.scrubPos >= 0 || s.seekTarget >= 0 || (s.dur > 0 && at > s.dur - 30)) return
       const mine = my.startGen
-      my.reopened = true
+      my.slowReopened = true
       s.buffering = true
       try {
         await openInfo(my.info, at, keptTracks(my.info), true)

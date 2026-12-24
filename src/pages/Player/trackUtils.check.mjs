@@ -79,6 +79,28 @@ assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other'), subs('ass', 
 assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other', 'other'), subs('ass', 'ass', 'subrip', 'pgssub', 'pgssub'), 'TEXT', 5), 20)
 // A second PGS track or the ASS one could be what's listed, so that pick is left to the app.
 assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other'), subs('subrip', 'ass', 'pgssub'), 'TEXT', 5), null)
+for (const name of ['PGS', 'other', undefined]) {
+  assert.equal(mapJellyfinTrackToTizen(listed(name), subs('ass', 'pgssub'), 'TEXT', 3), null)
+}
+assert.equal(mapJellyfinTrackToTizen(listed('PGS'), subs('ass', 'pgssub'), 'TEXT', 4), 20)
+assert.equal(mapJellyfinTrackToTizen(listed('text/x-ass'), subs('ass', 'pgssub'), 'TEXT', 3), 20)
+// For every order of these three formats, a missing ASS or bitmap can make
+// the index ambiguous. An answer must always identify the requested stream.
+for (let length = 1; length <= 5; length++) {
+  for (let n = 0; n < 3 ** length; n++) {
+    const file = subs(...Array.from({ length }, (_, i) => ['ass', 'subrip', 'pgssub'][Math.floor(n / 3 ** i) % 3]))
+    for (const hidden of [[], ['ass'], ['pgssub'], ['ass', 'pgssub']]) {
+      const visible = file.filter(s => !hidden.includes(s.codec))
+      for (const names of [false, true]) {
+        const available = listed(...visible.map(s => names ? (s.codec === 'subrip' ? 'text/plain' : 'other') : undefined))
+        for (const target of file) {
+          const match = mapJellyfinTrackToTizen(available, file, 'TEXT', target.index)
+          if (match != null) assert.equal(visible[match - 20], target)
+        }
+      }
+    }
+  }
+}
 // Missing metadata is not proof of a bitmap. Both remaining SRT tracks still match by position.
 assert.equal(mapJellyfinTrackToTizen(listed('text/plain', undefined), subs('subrip', 'srt'), 'TEXT', 4), 21)
 // Exactly 30 tracks listed isn't proof that the list was cut short. Counting the hidden PGS put every SRT three off.

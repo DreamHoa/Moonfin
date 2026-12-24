@@ -209,6 +209,48 @@ try {
 	assert.ok(!source.needsRestart(2.5, 2));
 	source.dispose();
 
+	// Opening or rewinding on a bad set must not feed the decoder its dependent updates.
+	for (const startTime of [2, 3]) {
+		bytes = buildFile({subtitleTimes: [1000, 2000, 3000, 4000, 5000], brokenIndex: 1, compositionStates: [128, 128, 0, 64, 0]});
+		source = openSource({startTime});
+		assert.equal(await source.ready, true);
+		assert.deepEqual(await times(source), [4000, 5000]);
+		assert.ok(source.needsRestart(2, 5));
+		source.dispose();
+	}
+	bytes = buildFile({subtitleTimes: [1000, 2000, 3000], brokenIndex: 0, compositionStates: [128, 0, 128]});
+	source = openSource();
+	assert.equal(await source.ready, true);
+	assert.deepEqual(await times(source), [3000]);
+	source.dispose();
+
+	// A file that never supplies complete display sets still falls back promptly.
+	requests = [];
+	bytes = buildFile({subtitleTimes: [1000, 2000, 3000, 4000, 5000], incompleteSets: true});
+	source = openSource();
+	assert.equal(await source.ready, false);
+	assert.ok(requests.length <= 8, 'header, index and at most three cluster/block pairs');
+	source.dispose();
+
+	bytes = buildFile({subtitleTimes: [1000, 2000, 3000, 4000], brokenIndex: 1, compositionStates: [128, 128, 0, 64]});
+	source = openSource();
+	assert.deepEqual(await times(source), [1000, 4000]);
+	source.dispose();
+
+	// Once a prefetched set enters the window, libpgs still needs two sets past it.
+	bytes = buildFile({subtitleTimes: [1000, 20000, 60000, 80000, 100000]});
+	let now = 0;
+	source = openSource({getTime: () => now});
+	const progressive = source.readable.getReader();
+	for (const time of [1000, 20000, 60000]) assert.equal(ptsOf((await progressive.read()).value)[0], time * 90);
+	now = 5;
+	const timeout = setTimeout(() => source.dispose(), 1500);
+	const extra = await progressive.read();
+	clearTimeout(timeout);
+	assert.equal(extra.done, false);
+	assert.equal(ptsOf(extra.value)[0], 80000 * 90);
+	await progressive.cancel();
+
 	// A future request may hang. Deliver the current set and cancel outstanding work on stop.
 	bytes = buildFile({subtitleTimes: [1000, 2000, 3000]});
 	const cache = {};

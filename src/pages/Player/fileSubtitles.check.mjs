@@ -1,7 +1,7 @@
 // Self-check of who draws an SRT track inside an Emby MKV:
 //   node src/pages/Player/fileSubtitles.check.mjs
 import assert from 'node:assert/strict'
-import { probeFileSrt } from './fileSubtitles.js'
+import { finishFileSrt, probeFileSrt } from './fileSubtitles.js'
 
 const make = () => [
   { index: 2, isFileSrt: false, isEmbeddedNative: false },
@@ -35,6 +35,27 @@ r = await probeFileSrt(streams[1], () => new Promise((resolve) => (send = resolv
 assert.equal(r.native, false)
 send(lines)
 assert.equal(await r.cues, lines)
+
+// Passing the native fallback deadline doesn't discard a still-running extraction.
+let slowSignal
+r = await probeFileSrt(streams[1], (_, signal) => {
+  slowSignal = signal
+  return new Promise(resolve => { send = resolve })
+}, 1, 500, 10)
+assert.equal(await r.cues, null)
+assert.equal(slowSignal.aborted, false)
+send(lines)
+assert.equal(await r.delivery, lines)
+for (const [changed, delivered] of [[false, lines], [true, lines], [false, null]]) {
+  const calls = []
+  let current = true
+  const pending = Promise.withResolvers()
+  const result = finishFileSrt(pending.promise, () => current, () => calls.push('native'), () => calls.push('silence'))
+  current = !changed
+  pending.resolve(delivered)
+  assert.equal(await result, changed ? null : delivered)
+  assert.deepEqual(calls, !changed && delivered ? ['native', 'silence'] : ['native'])
+}
 
 let requestSignal
 r = await probeFileSrt(streams[1], (_, signal) => {

@@ -15,7 +15,7 @@ function closeSocket(id) {
 }
 function stop() {
   if (!active) return
-  active.controller.abort()
+  active.controllers.forEach(controller => controller.abort())
   closeSocket(active.id)
   active = null
 }
@@ -33,30 +33,43 @@ function fail() {
 // Keep each slot's credentials mode when refilling out of order. On BU8000
 // the middle slot can then use a separate HTTP/2 connection in split mode.
 async function download(job, lane, part, start, end) {
-  const timeout = setTimeout(() => job.controller.abort(), 20000)
-  try {
-    const response = await fetch(source, {
-      credentials: lanes[lane],
-      headers: { Range: 'bytes=' + start + '-' + end }, cache: 'no-store', signal: job.controller.signal,
-    })
-    if (response.status !== 206 || response.headers.get('Content-Range') !== 'bytes ' + start + '-' + end + '/' + size)
-      throw Error('range')
-    const reader = response.body.getReader()
-    let next = start
-    while (active === job) {
-      const { done, value } = await reader.read()
-      if (done) break
-      next += value.length
-      if (next > end + 1) throw Error('oversize')
-      part.queue.push(value)
+  // The pump may already have sent part of this range. Only retry bytes
+  // that have never entered the queue, keeping the slot and its order.
+  let next = start
+  for (let attempt = 0; attempt < 2 && active === job; attempt++) {
+    const controller = new AbortController()
+    job.controllers.add(controller)
+    const timeout = setTimeout(() => controller.abort(), 20000)
+    try {
+      const response = await fetch(source, {
+        credentials: lanes[lane],
+        headers: { Range: 'bytes=' + next + '-' + end }, cache: 'no-store', signal: controller.signal,
+      })
+      if (active !== job) return
+      if (response.status >= 500 || response.status === 408) throw Error('temporary')
+      if (response.status !== 206 || response.headers.get('Content-Range') !== 'bytes ' + next + '-' + end + '/' + size)
+        return fail()
+      const reader = response.body.getReader()
+      while (active === job) {
+        const { done, value } = await reader.read()
+        if (active !== job) return
+        if (done) break
+        if (next + value.length > end + 1) return fail()
+        part.queue.push(value)
+        next += value.length
+      }
+      if (next !== end + 1) throw Error('short')
+      part.complete = true
+      job.busy[lane] = false
+      return
+    } catch {
+      controller.abort()
+      if (active !== job) return
+      if (attempt || next > end) return fail()
+    } finally {
+      clearTimeout(timeout)
+      job.controllers.delete(controller)
     }
-    if (next !== end + 1) throw Error('short')
-    part.complete = true
-    job.busy[lane] = false
-  } catch {
-    if (active === job) fail()
-  } finally {
-    clearTimeout(timeout)
   }
 }
 
@@ -122,7 +135,7 @@ function request(id, text) {
   }
   // AVPlay replaces the body request when reading the index or seeking.
   stop()
-  active = { id, next: start, end, busy: lanes.map(() => false), controller: new AbortController(),
+  active = { id, next: start, end, busy: lanes.map(() => false), controllers: new Set(),
     writable: new tv.PollFd(id, tv.PollFlags.POLLOUT, 0), parts: [{ queue: [bytes], complete: true }] }
   if (prefix) {
     const queue = []

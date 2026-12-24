@@ -929,6 +929,17 @@ export const getPlaybackInfo = async (itemId, options = {}) => {
 
 	const audioStreams = extractAudioStreams(mediaSource);
 	const subtitleStreams = extractSubtitleStreams(mediaSource, itemId, creds, storedSettings.assDirectPlay === false, url, playMethod, storedSettings.enablePgsRendering === false, embedTextSubtitles);
+	// On Tizen, reserving an AVPlay subtitle at open disables parallel MKV reads.
+	// Some sets then report only text/plain and spend the selection deadline waiting
+	// for a PGS track that never appears. Keep AVPlay as a fallback for this file.
+	if (serverType === 'emby' && isTizen() && !isLiveTV && !mediaSource.LiveStreamId) {
+		for (const track of subtitleStreams) {
+			if (track.inBand && track.isImageBased && track.isEmbeddedNative) {
+				track.isEmbeddedNative = false;
+				track.nativePgsFallback = true;
+			}
+		}
+	}
 	const chapters = extractChapters(mediaSource);
 
 	// The TranscodeKillr plugin kills an audio-only remux after 10 seconds unless it's tagged as DirectStream.

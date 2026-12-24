@@ -19,11 +19,15 @@ export const errorMessage = (code) => (code ? CODE_MESSAGES[code] || 'An unknown
 export const errorStep = (c) => {
   const transcoding = c.playMethod === 'Transcode'
   if (c.tizen) {
+    // Losing the local reader doesn't spend the file's own stall recovery.
+    if (c.relayFailed && c.playMethod === 'DirectPlay' && !c.triedTranscode) {
+      return { step: 'reopen', dropRelay: true, message: TIZEN_FAILED }
+    }
     // A playing Emby file that ran out of data gets one reopen before giving up original quality.
     if (c.stalled && c.retryDirect && c.playMethod === 'DirectPlay' && !c.reopened && !c.triedTranscode && !c.paused) {
       return { step: 'reopen', message: TIZEN_FAILED }
     }
-    // A freeze without evidence of buffering can repeat at the same spot.
+    // Other freezes can repeat at the same spot.
     if (c.stalled && !c.triedTranscode && !transcoding) return { step: 'transcode', message: TIZEN_FAILED }
     // A file the set can't play isn't the connection's fault.
     if (!c.paused && c.canReconnect && (c.reconnecting || (c.played && !/NOT_SUPPORTED/.test(c.type || '')))) return { step: 'reconnect' }

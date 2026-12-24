@@ -114,7 +114,7 @@ const landedOnEnd = (t) => {
 const reopenAtTarget = () => {
   const to = seekWatch.to
   seekWatch = null
-  open({ ...lastOpts, startSeconds: to, startDelayMs: 0, hold: false }).catch(() => {})
+  open({ ...lastOpts, startSeconds: to, startDelayMs: 0, hold: false, pausedReload: false }).catch(() => {})
 }
 const watchEnd = () => {
   if (!seekWatch || mode !== 'video' || !video) return
@@ -378,7 +378,7 @@ const openVideo = async (o) => {
   mountVideo()
   unbindVideo()
   bindVideo()
-  video.autoplay = !o.hold
+  video.autoplay = !holding
   video.muted = false
   video.defaultMuted = false
   video.volume = 1
@@ -460,7 +460,7 @@ const openVideo = async (o) => {
     lastError = { code: video.error ? video.error.code : null, message: 'timeout' }
     emit('error', { ...lastError, kind: 'timeout' })
   }, START_TIMEOUT_MS)
-  if (o.hold) {
+  if (holding) {
     // A set joining a paused group would sit on a black screen until play, and a seek to where it
     // already is makes it draw the frame. Not on a transcode, where a seek restarts the stream.
     video.addEventListener(
@@ -605,7 +605,7 @@ const avError = (type) => {
 // AVPlay can freeze on a direct stream the set can't keep up with and never report it, so time that sits still this
 // long while playing goes to the player as a stall.
 const STALL_MS = 20000
-const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
+const watchStall = (mine, embyFile, bufferedSince, detectSlow, noTranscode) => {
   let at = avTime
   let since = Date.now()
   // The clock last moved somewhere between the check before `since` and `since` itself, and AVPlay
@@ -656,7 +656,7 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
         return
       }
     }
-    const retryDirect = !!relay || (embyFile && advanced && bufferedSince(movedFrom))
+    const retryDirect = !!relay || (embyFile && advanced && (noTranscode || bufferedSince(movedFrom)))
     if (waitedMs < (retryDirect ? 15000 : STALL_MS)) return
     clearInterval(id)
     lastError = { code: null, message: 'stalled' }
@@ -749,7 +749,28 @@ const openAvplay = async (o) => {
     }
   }
   // Some firmware reports position zero synchronously from prepare or play.
-  const resumeSeek = postPlayMs > 0 && !o.hold ? {} : null
+  const recoverResume = async () => {
+    // A viewer seek can supersede a still-pending resume. If neither lands,
+    // keep the known resume position, never the clock near the start of the file.
+    const to = postPlayMs / 1000
+    if (avTime !== to) {
+      avTime = to
+      emit('time', to)
+      if (mine !== gen) return
+    }
+    if (!o.nativeSub) return avError('PLAYER_ERROR_SEEK_FAILED')
+    const sub = o.nativeSub.stream
+    serverLogger.playback('Playback: the start seek failed, opening at the position without the native subtitle', { positionMs: postPlayMs })
+    const recovery = {}
+    try {
+      await open({ ...o, nativeSub: null, startSeconds: to, slowRetry: false, pausedReload: avPaused }, recovery)
+    } catch {
+      if (recovery.gen === gen) avError('PLAYER_ERROR_SEEK_FAILED')
+      return
+    }
+    if (recovery.gen === gen && !lastError) emit('subFallback', sub)
+  }
+  const resumeSeek = postPlayMs > 0 && !o.hold ? { recover: recoverResume } : null
   startSeek = resumeSeek
   let playIssued = false
   let latch
@@ -881,7 +902,8 @@ const openAvplay = async (o) => {
     serverLogger.playback('Playback: play issued', { state: tz.avplayGetState() })
     if (!o.isLive && !isTranscode && !line.viaServer) {
       const detectSlow = embyFile && o.recoverSlow && source.Bitrate > 0 ? slowDirectPlay(source.Bitrate) : null
-      watchStall(mine, embyFile, (since) => lastRebuffer > 0 && (lastRebuffer === bufferingSince || lastRebuffer >= since), detectSlow)
+      const noTranscode = source.SupportsTranscoding === false && !source.TranscodingUrl
+      watchStall(mine, embyFile, (since) => lastRebuffer > 0 && (lastRebuffer === bufferingSince || lastRebuffer >= since), detectSlow, noTranscode)
     }
     later(() => {
       if (mine === gen && !moved && tz.avplayGetState() === 'PLAYING') settle()
@@ -898,26 +920,13 @@ const openAvplay = async (o) => {
     if (resumeSeek && startSeek === resumeSeek) {
       recording?.event('seek', postPlayMs)
       avSeekAt = Date.now()
-      const to = postPlayMs / 1000
       tz.avplaySeek(avStreamMs(postPlayMs)).then(
         () => {
           if (mine === gen && startSeek === resumeSeek) startSeek = null
         },
         () => {
           // A seek by the viewer meanwhile has its own answer to wait for.
-          if (mine !== gen || startSeek !== resumeSeek) return
-          startSeek = null
-          if (!o.nativeSub) return
-          // The seek never landed. The file opens at the spot itself when no subtitle goes on first, and the
-          // player puts that on again once it plays.
-          const sub = o.nativeSub.stream
-          serverLogger.playback('Playback: the start seek failed, opening at the position without the native subtitle', { positionMs: postPlayMs })
-          const opening = open({ ...o, nativeSub: null, startSeconds: to, slowRetry: false })
-          const again = gen
-          opening.then(
-            () => again === gen && emit('subFallback', sub),
-            () => again === gen && avError('PLAYER_ERROR_SEEK_FAILED')
-          )
+          if (mine === gen && startSeek === resumeSeek) resumeSeek.recover()
         }
       )
     }
@@ -930,9 +939,9 @@ const openAvplay = async (o) => {
     }, 4000)
   }
   if (postPlayMs > 0 && o.hold) tz.avplaySeek(avStreamMs(postPlayMs)).catch(() => {})
-  if (o.hold) {
+  if (o.hold || o.pausedReload) {
     // The group's position is the group's call, so the resume that would race its seek is dropped.
-    deferredMs = null
+    if (o.hold) deferredMs = null
     avPaused = true
     heldPlay = start
     emit('held')
@@ -950,18 +959,20 @@ const settle = () => {
 // opts: url, mimeType, playMethod, mediaSource, startSeconds, isLive, runTimeSeconds, startDelayMs,
 // forceHlsJs (the H.264 fallback), audio ({ streamIndex, audioStreams, afterReload, mustApply }: a pick to put
 // on in the player), nativeSub ({ stream, streams }: Tizen's embedded track), hold (load and wait on
-// the first frame for play(), with 'held' once it's there).
-export const open = async (opts) => {
+// the first frame for group play), pausedReload (wait for play on a viewer's paused reopen).
+export const open = async (opts, recovery) => {
   if (opts.slowRetry) recording?.event('slowReopen')
   const reopeningRelay = !!relay && !!opts.rangeSeek
   closeRelay()
   finishRecording()
   const mine = ++gen
+  // A relay prepare failure continues the same resume on a new generation.
+  if (recovery) recovery.gen = mine
   clearTimers()
   dropPlayOnSeeked()
   lastOpts = opts
   seekWatch = null
-  holding = !!opts.hold
+  holding = !!(opts.hold || opts.pausedReload)
   heldPlay = null
   ended = false
   moved = false
@@ -1017,7 +1028,8 @@ export const open = async (opts) => {
       if (mine === gen) {
         if (relay) {
           recording?.event('parallelFallback')
-          return open({ ...opts, rangeSeek: null })
+          emit('relayFallback')
+          return open({ ...opts, rangeSeek: null }, recovery)
         }
         recording?.event('startFailed')
         finishRecording()
@@ -1216,13 +1228,16 @@ export const seek = async (seconds) => {
     avSeekAt = Date.now()
     recording?.event('seek', to * 1000)
     const mine = gen
-    const ownSeek = startSeek ? {} : null
+    const ownSeek = startSeek && { ...startSeek }
     startSeek = ownSeek
     try {
       await tz.avplaySeek(avStreamMs(to * 1000))
-    } finally {
-      if (mine === gen && startSeek === ownSeek) startSeek = null
+    } catch (err) {
+      if (!ownSeek) throw err
+      if (mine === gen && startSeek === ownSeek) await ownSeek.recover()
+      return
     }
+    if (mine === gen && startSeek === ownSeek) startSeek = null
   } else if (video) {
     if (line.viaServer && !copyHolds(to)) return viaServer(to)
     const v = video

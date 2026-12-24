@@ -10,10 +10,15 @@ const TIZEN_TEXT_TRACK_LIMIT = 30;
 
 // On the BU8000 a file with ASS, SubRip, ASS exposed just one text/plain
 // track. Don't assume this of firmware that omits the codec or exposes ASS.
-const isPlainText = (track) => {
+const textFormat = (track) => {
 	try {
 		const info = typeof track.extra_info === 'string' ? JSON.parse(track.extra_info) : track.extra_info;
-		return info?.fourCC ? info.fourCC.toLowerCase() === 'text/plain' : null;
+		const name = info?.fourCC?.toLowerCase();
+		if (!name) return null;
+		if (name === 'text/plain') return 'plain';
+		if (PGS_SUBTITLE_CODECS.includes(name) || /(?:^|[\/_-])pgs$/.test(name)) return 'pgs';
+		if (/(?:^|[\/_-])(ass|ssa)$/.test(name)) return 'ass';
+		return 'other';
 	} catch {
 		return null;
 	}
@@ -25,22 +30,28 @@ const isSrt = (s) => ['srt', 'subrip'].includes(codecOf(s));
 const isAss = (s) => ['ass', 'ssa'].includes(codecOf(s));
 
 // AVPlay's TEXT list says nothing about what it left out, so every reading of the file that explains
-// the list is tried: all tracks there, without the bitmap ones, and without ASS where the firmware
-// names its plain text tracks. The names also rule readings out, since a bitmap is never plain text
+// the list is tried: all tracks there, without the bitmap ones, and without ASS. Even unnamed
+// bitmap tracks can take the place of hidden ASS. A bitmap is never plain text
 // and SRT always is. Readings that disagree about the target leave it to the app to draw.
 const mapText = (tracks, embedded, target) => {
-	const plain = tracks.map(isPlainText);
-	const named = plain.some(Boolean);
-	const allPlain = plain.every(Boolean);
+	const formats = tracks.map(textFormat);
+	const named = formats.includes('plain');
+	const allPlain = formats.every(format => format === 'plain');
 	const shown = embedded.filter((s) => !isHiddenText(s));
 	const readings = [embedded, embedded.filter((s) => s.index === target || !isHiddenText(s)), shown];
-	if (named) {
+	if (named || embedded.some(isHiddenText)) {
 		readings.push(embedded.filter((s) => !isAss(s)));
 		// Without both, only SRT is known to show up as plain text.
 		const rest = shown.filter((s) => !isAss(s));
 		if (allPlain && rest.every(isSrt)) readings.push(rest);
 	}
-	const fits = (s, i) => !named || plain[i] == null || (isHiddenText(s) ? !plain[i] : !isSrt(s) || plain[i]);
+	const fits = (s, i) => {
+		const format = formats[i];
+		if (format === 'pgs') return PGS_SUBTITLE_CODECS.includes(codecOf(s));
+		if (format === 'ass') return isAss(s);
+		if (format === 'plain') return !isHiddenText(s);
+		return !named || !format || !isSrt(s);
+	};
 	const answers = new Set();
 	for (const reading of readings) {
 		// AVPlay lists no more than its limit, so a full list may only be the start.

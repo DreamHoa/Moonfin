@@ -185,6 +185,18 @@ globalThis.__platform = 'tizen'
     await engine.stop()
   }
   assert.deepEqual(modes, ['three', 'three', 'split', 'two'])
+  const buffers = []
+  av.setBufferingParam = (_, unit, seconds) => buffers.push(seconds)
+  av.calls.length = 0
+  await engine.open({ ...opts, startSeconds: 60, pausedReload: true })
+  assert.deepEqual(buffers, [10, 8])
+  assert.equal(modes.at(-1), 'three')
+  assert.equal(av.calls[0][1], 'http://127.0.0.1:12345/local')
+  assert.ok(engine.isPaused())
+  assert.ok(!av.calls.some(c => c[0] === 'play'))
+  engine.play()
+  assert.ok(!engine.isPaused())
+  await engine.stop()
   let finish
   const waiting = new Promise(resolve => { globalThis.__relay = () => new Promise(done => { finish = done; resolve() }) })
   const opening = engine.open(opts)
@@ -192,7 +204,7 @@ globalThis.__platform = 'tizen'
   engine.release()
   finish({ close: () => closes++ })
   await opening
-  assert.equal(closes, 5, 'late worker released after exit')
+  assert.equal(closes, 6, 'late worker released after exit')
   await engine.stop()
   delete globalThis.__relay
   events.length = 0
@@ -583,6 +595,19 @@ globalThis.__platform = 'tizen'
     runSlow(30)
     assert.equal(named('slowDirect').length, 1)
     assert.equal(named('error').length, errors + 3, 'sustained slow progress is not a fatal error')
+
+    // Only an explicit lack of transcoding replaces the unbuffered freeze policy.
+    for (const TranscodingUrl of [undefined, '/transcode']) {
+      await engine.open({ ...direct, mediaSource: { ...direct.mediaSource, SupportsTranscoding: false, TranscodingUrl } })
+      const count = named('error').length
+      av.listener.oncurrentplaytime(nativeMs)
+      step(1)
+      step(14)
+      assert.equal(named('error').length, count)
+      step(1)
+      assert.equal(named('error').length, count + (TranscodingUrl ? 0 : 1))
+      if (!TranscodingUrl) assert.equal(named('error').at(-1)[1].retryDirect, true)
+    }
   } finally {
     Date.now = realNow
     globalThis.setInterval = realInterval
@@ -663,6 +688,38 @@ globalThis.__platform = 'tizen'
   assert.deepEqual(named('subFallback'), [['subFallback', sub]])
   assert.equal(engine.currentTime(), 3600)
   assert.equal(named('error').length, 0)
+
+  // Both seeks fail. Don't publish the opening seconds over the last resume point.
+  events.length = 0
+  await engine.open(opts)
+  const manual = engine.seek(1200)
+  answer.fail(Error('resume failed'))
+  await wait(0)
+  answer.fail(Error('manual failed'))
+  await manual
+  assert.equal(engine.currentTime(), 3600)
+  assert.ok(named('time').every(([, t]) => t === 3600))
+  assert.deepEqual(named('subFallback'), [['subFallback', sub]])
+
+  // The relay can fail during the recovery open. The final native attempt
+  // still owes the player one notification, unless a newer open took over.
+  const prepare = av.prepareAsync
+  globalThis.__relay = () => ({ url: 'http://127.0.0.1:12345/local', close() {} })
+  for (const fails of [false, true]) {
+    events.length = 0
+    await engine.open({ ...opts, serverType: 'emby', rangeMode: 'three', rangeSeek() {},
+      mediaSource: { ...opts.mediaSource, Container: 'mkv' } })
+    av.prepareAsync = (_, fail) => {
+      if (!fails) av.prepareAsync = prepare
+      fail(Error('prepare failed'))
+    }
+    answer.fail(Error('resume failed'))
+    await wait(25)
+    assert.equal(named('subFallback').length, fails ? 0 : 1)
+    assert.equal(named('error').length, fails ? 1 : 0)
+    av.prepareAsync = prepare
+  }
+  delete globalThis.__relay
 
   // Left meanwhile, nothing opens again.
   await engine.open(opts)

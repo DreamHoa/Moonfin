@@ -117,11 +117,14 @@ const startInBandPgs = async (canvas, stream, at) => {
 let pgsStream = null
 
 // at is the player's clock in seconds, where an in-band track starts reading.
-export const startPgs = async (stream, at = 0) => {
+export const startPgs = async (stream, at = 0, tryNative = null) => {
   stop()
   const mine = gen
   clock = Math.max(0, at)
   let r = stream.inBand ? await startInBandPgs(subtitleCanvas(), stream, clock) : null
+  // A failed MKV read may still have a usable native track. Never switch the
+  // TV back to a track that was stopped while its index was loading.
+  if (!r && mine === gen && tryNative && tryNative()) return true
   // The server's extracted file stands in when the container can't be read here, a window at a time
   // where the server answers ranges.
   if (!r && mine === gen && stream.deliveryUrl) {
@@ -134,7 +137,7 @@ export const startPgs = async (stream, at = 0) => {
     return false
   }
   pgs = r
-  pgsStream = r ? stream : null
+  pgsStream = r ? { stream, tryNative } : null
   return !!r
 }
 
@@ -143,8 +146,8 @@ export const tick = (seconds) => {
   if (ass) setAssTime(ass, seconds)
   else if (pgs) {
     if (pgs.needsRestart && pgs.needsRestart(clock)) {
-      const stream = pgsStream
-      startPgs(stream, clock)
+      const { stream, tryNative } = pgsStream
+      startPgs(stream, clock, tryNative)
       return
     }
     pgs.renderAtTimestamp(clock)

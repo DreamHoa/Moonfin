@@ -67,6 +67,15 @@ const starved = { stalled: true, played: true, retryDirect: true }
 assert.equal(tz(starved), 'reopen')
 assert.equal(tz({ ...starved, reopened: true }), 'transcode')
 assert.equal(tz({ ...starved, playMethod: 'DirectStream' }), 'transcode')
+// A slow reopen and a failed relay each leave the stall retry available.
+const relayError = { tizen: true, playMethod: 'DirectPlay', relayFailed: true, played: true }
+for (const reopened of [false, true]) {
+  const retry = errorStep({ ...relayError, reopened })
+  assert.equal(retry.step, 'reopen')
+  assert.equal(retry.dropRelay, true)
+}
+assert.equal(tz({ ...starved, slowReopened: true, relayFailed: false }), 'reopen')
+assert.equal(tz({ ...starved, relayFailed: false, reopened: true }), 'transcode')
 
 // A Silo copy's buffer comes from a 100 MB budget, three quarters ahead.
 assert.deepEqual(copyBufferSeconds(0), { ahead: 30, behind: 30 })

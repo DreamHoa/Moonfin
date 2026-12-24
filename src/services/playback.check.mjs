@@ -42,7 +42,7 @@ const STUBS = {
     export const isVideoAudioPlayable = (s) => s?.Codec !== 'truehd'
     export const canRenderEmbeddedPgsInBand = () => !!globalThis.__state.canReadPgs
     export const rendersSubtitleInHost = () => false`,
-  'services/storage.js': `export const getFromStorage = async () => null`,
+  'services/storage.js': `export const getFromStorage = async key => key === 'settings' ? globalThis.__state.settings : null`,
   'services/serverLogger.js': `export const serverLogger = { playback() {} }`,
   'services/systemVolume.js': `export const getVolumeState = async () => null
     export const lastVolumeState = () => null`,
@@ -179,6 +179,36 @@ assert.equal(pgs.isEmbeddedNative, true)
 assert.deepEqual(pgs.inBand, { streamUrl: direct.url, ordinal: 1 })
 assert.equal(direct.subtitleStreams[1].isEmbeddedNative, false)
 state.tizen = true
+state.stream = null
+// The PGS track is inside the file, but reserving it at open would disable
+// the video relay and wait for a native selection before drawing any cues.
+const filePgs = async (options) => (await movie(options)).subtitleStreams.find(x => x.index === 3)
+const tizenFile = await movie()
+const first = tizenFile.subtitleStreams.find(x => x.index === 3)
+assert.equal(first.isEmbeddedNative, false)
+assert.equal(first.nativePgsFallback, true)
+assert.deepEqual(first.inBand, {streamUrl: tizenFile.url, ordinal: 1})
+assert.match(first.deliveryUrl, /Stream\.sup/)
+state.streams[3].Codec = 'hdmv_pgs_subtitle'
+assert.equal((await filePgs()).nativePgsFallback, true)
+state.canReadPgs = false
+assert.equal((await filePgs()).isEmbeddedNative, true)
+state.canReadPgs = true
+state.settings = {enablePgsRendering: false}
+assert.equal((await filePgs()).isEmbeddedNative, true)
+delete state.settings
+assert.equal((await filePgs({isLiveTV: true})).isEmbeddedNative, true)
+state.type = 'jellyfin'
+assert.equal((await filePgs()).isEmbeddedNative, true)
+state.type = 'emby'
+state.streams[3].DeliveryMethod = 'Encode'
+assert.equal((await filePgs()).isBurnIn, true)
+assert.ok(!(await filePgs()).nativePgsFallback)
+state.streams[3].DeliveryMethod = 'Embed'
+state.streams[3].IsExternal = true
+assert.equal((await filePgs()).inBand, null)
+assert.ok(!(await filePgs()).nativePgsFallback)
+delete state.streams[3].IsExternal
 state.streams[2].DeliveryMethod = 'External'
 const tizenSubs = (await movie()).subtitleStreams
 assert.equal(tizenSubs[0].isEmbeddedNative, false)
