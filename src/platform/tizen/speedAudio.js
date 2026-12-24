@@ -10,6 +10,21 @@ function speedAudio(dec, enc) {
   const tailL = new Float32Array(288), tailR = new Float32Array(288)
   let first = true, priming = 2, waiting = 0
 
+  // The 5.1 matrix reserves headroom for fully correlated channels. Restore
+  // center dialogue to 0.70 per side, backing off both sides together on peaks.
+  const maxMixGain = 2, peakLimit = 0.89
+  let mixGain = maxMixGain
+  function levelSurround(peak) {
+    // Limit before the existing 6 ms crossfade, including its saved tail.
+    // Allow about 1 dB of PCM headroom and release over ~160 ms at 48 kHz.
+    const target = peak * maxMixGain > peakLimit ? peakLimit / peak : maxMixGain
+    mixGain = target < mixGain ? target : mixGain + (target - mixGain) / 8
+    for (let j = 0; j < 1536; j++) {
+      left[j] *= mixGain
+      right[j] *= mixGain
+    }
+  }
+
   // Waveform similarity overlap-add, a fixed 32 ms analysis hop and a
   // 21.33 ms synthesis hop. Search for the best splice in the next 4.7 ms.
   function overlap() {
@@ -63,6 +78,7 @@ function speedAudio(dec, enc) {
       const count = dec._audio_eac3_channels(d), p = dec._audio_eac3_output(d) >>> 2
       const x = dec.HEAPF32
       if (![1,2,6,8].includes(count)) throw Error('layout')
+      let peak = 0
       for (let j = 0; j < 1536; j++) {
         const i = p+j
         if (count < 3) {
@@ -72,8 +88,10 @@ function speedAudio(dec, enc) {
           const c = x[i+3072]*0.35
           left[j] = c + x[i]*0.45 + x[i+6144]*0.2 + (count === 8 ? x[i+9216]*0.15 : 0)
           right[j] = c + x[i+1536]*0.45 + x[i+7680]*0.2 + (count === 8 ? x[i+10752]*0.15 : 0)
+          if (count === 6) peak = Math.max(peak, Math.abs(left[j]), Math.abs(right[j]))
         }
       }
+      if (count === 6) levelSurround(peak)
       waiting++
       overlap()
       if (enc._ae_encode(e, 1024) < 0) throw Error('AAC')
