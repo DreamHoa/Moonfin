@@ -606,6 +606,9 @@ const STALL_MS = 20000
 const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
   let at = avTime
   let since = Date.now()
+  // The clock last moved somewhere between the check before `since` and `since` itself, and AVPlay
+  // starts to buffer right after that, so a rebuffer counts from the earlier check.
+  let movedFrom = since
   let sampled = since
   let seek = avSeekAt
   let advanced = false
@@ -615,6 +618,7 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
     const now = Date.now()
     // A suspended JS thread gives us no evidence about the player during the gap.
     const gap = embyFile && (now - sampled > 3000 || now < sampled)
+    const previous = sampled
     sampled = now
     const inactive = avPaused || ended || tz.avplayIsSeeking() || seek !== avSeekAt || document.hidden ||
       tz.avplayGetState() !== 'PLAYING'
@@ -631,6 +635,7 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
       polling = false
       at = avTime
       since = now
+      movedFrom = blocked ? now : previous
       return
     }
     const waitedMs = now - since
@@ -643,12 +648,13 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow) => {
         polling = true
         advanced = true
         since = now
+        movedFrom = previous
         at = avTime = ms / 1000
         emit('time', avTime)
         return
       }
     }
-    const retryDirect = !!relay || (embyFile && advanced && bufferedSince(since))
+    const retryDirect = !!relay || (embyFile && advanced && bufferedSince(movedFrom))
     if (waitedMs < (retryDirect ? 15000 : STALL_MS)) return
     clearInterval(id)
     lastError = { code: null, message: 'stalled' }

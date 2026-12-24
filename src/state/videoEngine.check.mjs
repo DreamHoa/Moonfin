@@ -537,6 +537,28 @@ globalThis.__platform = 'tizen'
     step(1)
     step(20)
     assert.deepEqual(named('error').slice(errors + 2), [['error', { code: null, message: 'stalled', kind: 'stall' }]])
+    // AVPlay starts to buffer just after its last time callback, between two checks, and reports the
+    // buffer complete on its 8 s timeout with nothing delivered. The reopen has to survive that wherever
+    // the checks fall.
+    for (let phase = 0; phase < 1000; phase += 100) {
+      const before = named('error').length
+      nativeMs = 5000
+      await engine.open({ ...opts, serverType: 'emby' })
+      const from = now
+      let failedAt = 0
+      for (let t = 0; t <= 40000 && !failedAt; t += 100) {
+        now = from + t
+        if (t <= 10000 && t % 500 === 0) av.listener.oncurrentplaytime((nativeMs = 5000 + t))
+        if (t === 10100) av.listener.onbufferingstart()
+        if (t === 18100) av.listener.onbufferingcomplete()
+        if (t % 1000 === phase) tick()
+        if (named('error').length > before) failedAt = t
+      }
+      assert.equal(named('error').at(-1)[1].retryDirect, true, `reopened with the checks at ${phase} ms`)
+      assert.ok(failedAt >= 25000 && failedAt <= 26000, `after 15 s, not ${failedAt}`)
+      events.pop()
+    }
+    nativeMs = 63000
     const direct = { ...opts, serverType: 'emby', recoverSlow: true, mediaSource: { ...opts.mediaSource, Bitrate: 32000000 } }
     av.getStreamingProperty = () => '15800000'
     const runSlow = (count) => {
