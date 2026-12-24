@@ -10,13 +10,45 @@ const TIZEN_TEXT_TRACK_LIMIT = 30;
 
 // On the BU8000 a file with ASS, SubRip, ASS exposed just one text/plain
 // track. Don't assume this of firmware that omits the codec or exposes ASS.
-const plainTextTrack = (track) => {
+const isPlainText = (track) => {
 	try {
 		const info = typeof track.extra_info === 'string' ? JSON.parse(track.extra_info) : track.extra_info;
 		return info?.fourCC?.toLowerCase() === 'text/plain';
 	} catch {
 		return false;
 	}
+};
+
+const codecOf = (s) => (s.codec || '').toLowerCase();
+const isHiddenText = (s) => HIDDEN_TEXT_CODECS.includes(codecOf(s));
+const isSrt = (s) => ['srt', 'subrip'].includes(codecOf(s));
+const isAss = (s) => ['ass', 'ssa'].includes(codecOf(s));
+
+// AVPlay's TEXT list says nothing about what it left out, so every reading of the file that explains
+// the list is tried: all tracks there, without the bitmap ones, and without ASS where the firmware
+// names its plain text tracks. The names also rule readings out, since a bitmap is never plain text
+// and SRT always is. Readings that disagree about the target leave it to the app to draw.
+const mapText = (tracks, embedded, target) => {
+	const plain = tracks.map(isPlainText);
+	const named = plain.some(Boolean);
+	const allPlain = plain.every(Boolean);
+	const shown = embedded.filter((s) => !isHiddenText(s));
+	const readings = [embedded, embedded.filter((s) => s.index === target || !isHiddenText(s)), shown];
+	if (named) {
+		readings.push(embedded.filter((s) => !isAss(s)));
+		// Without both, only SRT is known to show up as plain text.
+		const rest = shown.filter((s) => !isAss(s));
+		if (allPlain && rest.every(isSrt)) readings.push(rest);
+	}
+	const fits = (s, i) => !named || (isHiddenText(s) ? !plain[i] : !isSrt(s) || plain[i]);
+	const answers = new Set();
+	for (const reading of readings) {
+		// AVPlay lists no more than its limit, so a full list may only be the start.
+		const list = tracks.length === TIZEN_TEXT_TRACK_LIMIT ? reading.slice(0, TIZEN_TEXT_TRACK_LIMIT) : reading;
+		if (list.length === tracks.length && list.every(fits)) answers.add(list.findIndex((s) => s.index === target));
+	}
+	const [pos] = answers;
+	return answers.size === 1 && pos >= 0 ? tracks[pos].index : null;
 };
 
 export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jellyfinIndex) => {
@@ -26,11 +58,9 @@ export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jel
 	let streams = Array.isArray(jellyfinStreams) ? jellyfinStreams : [];
 	// Extraction over the API doesn't remove a track from the original file.
 	// Only sidecars sit outside AVPlay's physical subtitle order.
-	if (type === 'TEXT') streams = streams.filter((s) => !s.isExternal);
-	if (type === 'TEXT' && tracks.length === TIZEN_TEXT_TRACK_LIMIT) streams = streams.slice(0, TIZEN_TEXT_TRACK_LIMIT);
+	if (type === 'TEXT') return mapText(tracks, streams.filter((s) => !s.isExternal), jellyfinIndex);
 	if (streams.length !== tracks.length) {
-		const hidden = type === 'AUDIO' ? HIDDEN_AUDIO_CODECS : HIDDEN_TEXT_CODECS;
-		const isHidden = (s) => hidden.includes((s.codec || '').toLowerCase());
+		const isHidden = (s) => HIDDEN_AUDIO_CODECS.includes(codecOf(s));
 		// AVPlay does decode some of these once the experimental codecs are on, and there
 		// dropping the target resolved a TrueHD pick to nothing. Keeping it only holds while
 		// the lists line up, since a short list pairs it with the wrong track.
@@ -39,14 +69,6 @@ export const mapJellyfinTrackToTizen = (avplayTracks, jellyfinStreams, type, jel
 			? withTarget
 			: withTarget.filter((s) => !isHidden(s));
 	}
-	if (type === 'TEXT' && streams.length > tracks.length && tracks.every(plainTextTrack)) {
-		const plain = streams.filter((s) => !['ass', 'ssa'].includes((s.codec || '').toLowerCase()));
-		if (plain.length === tracks.length && plain.every((s) => ['srt', 'subrip'].includes((s.codec || '').toLowerCase()))) {
-			streams = plain;
-		}
-	}
-	// With an unexplained omission, let the app render the requested track.
-	if (type === 'TEXT' && streams.length !== tracks.length) return null;
 
 	const pos = streams.findIndex((s) => s.index === jellyfinIndex);
 	if (pos < 0 || pos >= tracks.length) return null;

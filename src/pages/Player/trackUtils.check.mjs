@@ -72,4 +72,19 @@ assert.equal(mapJellyfinTrackToTizen(plain, bu8000, 'TEXT', 3), 2)
 assert.equal(mapJellyfinTrackToTizen(plain, bu8000, 'TEXT', 2), null)
 assert.equal(mapJellyfinTrackToTizen(plain, [...bu8000, { index: 5, codec: 'srt' }], 'TEXT', 3), null)
 assert.equal(mapJellyfinTrackToTizen([{ ...plain[0], extra_info: '{' }], bu8000, 'TEXT', 3), null)
+// Named tracks tell which formats AVPlay left out. With ASS hidden and PGS listed, SRT must not land on the PGS track.
+const listed = (...names) => names.map((fourCC, i) => ({ type: 'TEXT', index: 20 + i, extra_info: JSON.stringify({ fourCC }) }))
+const subs = (...codecs) => codecs.map((codec, i) => ({ index: 3 + i, codec }))
+assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other'), subs('ass', 'subrip', 'pgssub'), 'TEXT', 4), 20)
+assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other', 'other'), subs('ass', 'ass', 'subrip', 'pgssub', 'pgssub'), 'TEXT', 5), 20)
+// A second PGS track or the ASS one could be what's listed, so that pick is left to the app.
+assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other'), subs('subrip', 'ass', 'pgssub'), 'TEXT', 5), null)
+// Exactly 30 tracks listed isn't proof that the list was cut short. Counting the hidden PGS put every SRT three off.
+const many = subs(...Array(3).fill('pgssub'), ...Array(30).fill('subrip'))
+const thirty = listed(...Array(30).fill('text/plain'))
+assert.equal(mapJellyfinTrackToTizen(thirty, many, 'TEXT', 6), 20)
+assert.equal(mapJellyfinTrackToTizen(thirty, many, 'TEXT', 35), 49)
+assert.equal(mapJellyfinTrackToTizen(thirty, many, 'TEXT', 3), null)
+// Without names both readings fit, and they disagree.
+assert.equal(mapJellyfinTrackToTizen(thirty.map(({ extra_info, ...t }) => t), many, 'TEXT', 8), null)
 console.log('trackUtils ok')
