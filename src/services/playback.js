@@ -436,8 +436,9 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 	let embeddedOrdinal = 0;
 	const directPlay = playMethod === PlayMethod.DirectPlay;
 	// Emby can advertise extraction but answer both Stream.js and Stream.srt
-	// with 404. AVPlay already has the embedded text in the original MKV.
-	const nativeSrt = directPlay && isTizen() && isMatroskaContainer(mediaSource.Container) &&
+	// with 404. AVPlay already has the embedded text in the original MKV, so the
+	// player asks the server first and falls back to that (fileSubtitles.js).
+	const srtInFile = directPlay && isTizen() && isMatroskaContainer(mediaSource.Container) &&
 		(creds?.serverType || jellyfinApi.getServerType()) === 'emby';
 
 	return mediaSource.MediaStreams
@@ -497,10 +498,9 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 				// comes over the API because the profile asks the server to extract it, but a
 				// server that can't transcode can't extract either, and then the copy in the
 				// container is the only one text has.
-				isEmbeddedNative: !isBurnIn && !s.IsExternal && (
-					(nativeSrt && (codec === 'srt' || codec === 'subrip')) ||
-					(s.DeliveryMethod !== 'External' && (isImageBased || (isTextBased && mediaSource.SupportsTranscoding === false)))
-				),
+				isEmbeddedNative: !isBurnIn && !s.IsExternal && s.DeliveryMethod !== 'External' &&
+					(isImageBased || (isTextBased && mediaSource.SupportsTranscoding === false)),
+				isFileSrt: srtInFile && !isBurnIn && !s.IsExternal && (codec === 'srt' || codec === 'subrip'),
 				inBand,
 				inBandText,
 				deliveryUrl: deliveryUrl,

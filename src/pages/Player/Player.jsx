@@ -119,6 +119,7 @@ import { shellApp } from '../../state/shell/shellState.js'
 import { wake } from '../../state/shell/idle.js'
 import { setPlayerControls } from '../../services/remoteControl.js'
 import { errorStep } from './playbackFallback.js'
+import { probeFileSrt } from './fileSubtitles.js'
 import { createServerSeek } from './serverSeek.js'
 import { pointerMoves } from '../../app/pointer.js'
 import { AT_LIVE_SECONDS, isAtLive, liveWindowFor, nextLiveWindow } from './liveWindow.js'
@@ -502,6 +503,7 @@ export default function Player(props) {
     my.cinemaWanted = true
     my.cinemaFrom = null
     my.subEarly = null
+    my.askedCues = null
     my.rewindSub = null
     my.lastSeek = null
     clearSubtitleFetch()
@@ -776,6 +778,12 @@ export default function Player(props) {
       )
       // Tizen reads an embedded track out of the file itself, unless a transcode leaves it out.
       my.nativeSub = !!(tizen && choice && choice.isEmbeddedNative && info.playMethod !== PM.Transcode)
+      if (choice && choice.isFileSrt && !my.nativeSub) {
+        const probe = await probeFileSrt(choice, info.subtitleStreams, playback.fetchSubtitleData)
+        if (mine !== my.startGen || gone) return
+        my.nativeSub = probe.native
+        my.askedCues = probe.cues && { index: choice.index, cues: probe.cues }
+      }
       // Wait for ASS/SSA: the track's renderer gets up to 15 s before the stream starts, so the first lines aren't
       // missed.
       if (choice && my.burnIn == null && !my.nativeSub && choice.isAss && bitmapSubs.canDrawAss() && st.waitForAssSubtitles) {
@@ -1830,7 +1838,10 @@ export default function Player(props) {
     const index = stream.index
     // A newer load or a cleared drawing drops this fetch, even when the index stays the same.
     const gen = ++my.cueGen
-    const data = await trackFetch(playback.fetchSubtitleData(stream))
+    // The start may have asked for this track already.
+    const asked = my.askedCues
+    my.askedCues = null
+    const data = await trackFetch(asked && asked.index === index ? asked.cues : playback.fetchSubtitleData(stream))
     // A burned-in track isn't drawn here as well, even when a stopped ASS load falls back to cues.
     if (my.subIndex !== index || gen !== my.cueGen || my.burnIn === index) return
     my.cues = Array.isArray(data?.TrackEvents) && data.TrackEvents.length ? data.TrackEvents.slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks) : null

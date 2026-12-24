@@ -590,6 +590,70 @@ globalThis.__platform = 'tizen'
   }
 }
 
+// Tizen: an embedded subtitle needs play before the seek to the resume point. Until that lands, the file's first
+// moments aren't the viewer's position.
+{
+  const tracks = [{ type: 'TEXT', index: 2 }]
+  const sub = { index: 3, codec: 'subrip', isTextBased: true }
+  const opts = { url: 'http://s/v.mkv', playMethod: 'DirectPlay', startSeconds: 3600, nativeSub: { stream: sub, streams: [sub] },
+    mediaSource: { MediaStreams: [{ Type: 'Video' }] } }
+  const av = makeAvplay({ tracks })
+  globalThis.webapis = { avplay: av }
+  let answer
+  av.seekTo = (ms, ok, fail) => {
+    av.calls.push(['seek', ms, av.getState()])
+    answer = { ok, fail }
+  }
+  events.length = 0
+  await engine.open(opts)
+  av.listener.oncurrentplaytime(0)
+  av.listener.oncurrentplaytime(400)
+  assert.equal(engine.currentTime(), 3600)
+  assert.deepEqual(named('time'), [])
+  assert.equal(named('playing').length, 1, 'the picture still counts as started')
+  answer.ok()
+  await wait(0)
+  av.listener.oncurrentplaytime(3600200)
+  assert.deepEqual(named('time'), [['time', 3600.2]])
+
+  // The viewer's own seek takes over from the start's.
+  events.length = 0
+  await engine.open(opts)
+  const first = answer
+  const own = engine.seek(1200)
+  first.ok()
+  await wait(0)
+  av.listener.oncurrentplaytime(3600000)
+  assert.equal(engine.currentTime(), 1200)
+  answer.ok()
+  await own
+  av.listener.oncurrentplaytime(1200500)
+  assert.equal(engine.currentTime(), 1200.5)
+
+  // A seek that fails opens the file at the position, and the player puts the subtitle on again.
+  events.length = 0
+  await engine.open(opts)
+  av.calls.length = 0
+  av.listener.oncurrentplaytime(300)
+  answer.fail(new Error('PLAYER_ERROR_SEEK_FAILED'))
+  await wait(20)
+  const order = av.calls.filter((c) => ['open', 'seek', 'play'].includes(c[0])).map((c) => c[0] + (c[0] === 'seek' ? ` ${c[1]} ${c[2]}` : ''))
+  assert.deepEqual(order, ['open', 'seek 3600000 IDLE', 'play'])
+  assert.deepEqual(named('subFallback'), [['subFallback', sub]])
+  assert.equal(engine.currentTime(), 3600)
+  assert.equal(named('error').length, 0)
+
+  // Left meanwhile, nothing opens again.
+  await engine.open(opts)
+  av.calls.length = 0
+  const late = answer
+  await engine.stop()
+  late.fail(new Error('late'))
+  await wait(20)
+  assert.ok(!av.calls.some((c) => c[0] === 'open'))
+  events.length = 0
+}
+
 // Tizen: a buffer fill is reported as the first one, one after a seek, or a stall.
 {
   const av = makeAvplay()
