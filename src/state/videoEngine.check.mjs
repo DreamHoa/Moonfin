@@ -129,7 +129,7 @@ const makeAvplay = ({ failPrepare = false, tracks, current } = {}) => {
 
 const engine = await import('./videoEngine.js')
 const events = []
-for (const name of ['playing', 'paused', 'time', 'error', 'cue', 'subFallback', 'audioMismatch', 'serverSeek', 'duration', 'held', 'slowDirect']) {
+for (const name of ['playing', 'paused', 'time', 'error', 'cue', 'subFallback', 'audioMismatch', 'serverSeek', 'duration', 'held', 'slowDirect', 'relayFallback']) {
   engine.on(name, (d) => events.push([name, d]))
 }
 const named = (n) => events.filter((e) => e[0] === n)
@@ -729,6 +729,125 @@ globalThis.__platform = 'tizen'
   late.fail(new Error('late'))
   await wait(20)
   assert.ok(!av.calls.some((c) => c[0] === 'open'))
+  events.length = 0
+}
+
+// Tizen: AVPlay can take the IDLE seek and turn it down later. The file then plays from its start, which must not
+// become the viewer's place.
+{
+  const sub = { index: 3, codec: 'subrip', isTextBased: true }
+  const opts = { url: 'http://s/v.mkv', serverType: 'emby', playMethod: 'DirectPlay', startSeconds: 3600,
+    mediaSource: { Container: 'mkv', Size: 80000000, MediaStreams: [{ Type: 'Video' }] } }
+  const av = makeAvplay({ tracks: [{ type: 'TEXT', index: 2 }] })
+  globalThis.webapis = { avplay: av }
+  let idle, answer
+  av.seekTo = (ms, ok, fail) => {
+    av.calls.push(['seek', ms, av.getState()])
+    if (av.getState() === 'IDLE') idle = fail
+    else answer = { ok, fail }
+  }
+  const at = (ms) => av.listener.oncurrentplaytime(ms)
+  const seeks = () => av.calls.filter((c) => c[0] === 'seek').map((c) => `${c[1]} ${c[2]}`)
+  const begin = async (more) => {
+    events.length = av.calls.length = 0
+    await engine.open({ ...opts, ...more })
+  }
+  const refuse = () => idle(Error('PLAYER_ERROR_SEEK_FAILED'))
+
+  // Turned down before the clock moves, or after the first seconds were already reported.
+  for (const late of [false, true]) {
+    await begin()
+    if (late) at(5000)
+    refuse()
+    at(0)
+    at(5500)
+    await wait(5)
+    assert.deepEqual(seeks(), ['3600000 IDLE', '3600000 PLAYING'])
+    at(6000)
+    assert.equal(engine.currentTime(), 3600)
+    assert.deepEqual(named('time').at(-1), late ? ['time', 3600] : undefined)
+    answer.ok()
+    await wait(0)
+    at(3600500)
+    assert.equal(engine.currentTime(), 3600.5)
+    assert.equal(named('error').length, 0)
+  }
+
+  // A refusal reported for a seek that landed all the same, on a keyframe further ahead.
+  await begin()
+  refuse()
+  at(3592000)
+  await wait(5)
+  assert.deepEqual(seeks(), ['3600000 IDLE'])
+  assert.equal(engine.currentTime(), 3592)
+
+  // The second seek fails too: the player hears of it with the resume point intact.
+  await begin()
+  refuse()
+  at(5000)
+  await wait(5)
+  answer.fail(Error('PLAYER_ERROR_SEEK_FAILED'))
+  await wait(5)
+  at(8000)
+  assert.equal(engine.currentTime(), 3600)
+  assert.equal(named('error').length, 1)
+
+  // The reopen without the native subtitle gets the same care, and still puts the subtitle back.
+  await begin({ nativeSub: { stream: sub, streams: [sub] } })
+  answer.fail(Error('PLAYER_ERROR_SEEK_FAILED'))
+  await wait(20)
+  refuse()
+  at(5000)
+  await wait(5)
+  assert.deepEqual(seeks(), ['3600000 PLAYING', '3600000 IDLE', '3600000 PLAYING'])
+  answer.ok()
+  await wait(0)
+  at(3600000)
+  assert.equal(engine.currentTime(), 3600)
+  assert.deepEqual(named('subFallback'), [['subFallback', sub]])
+
+  // Held for a paused viewer, the check waits for play.
+  await begin({ pausedReload: true })
+  refuse()
+  at(0)
+  assert.ok(engine.isPaused())
+  engine.play()
+  at(400)
+  await wait(5)
+  assert.deepEqual(seeks(), ['3600000 IDLE', '3600000 PLAYING'])
+  answer.ok()
+  await wait(0)
+
+  // The viewer's own seek wins over a refusal that comes later.
+  await begin()
+  const own = engine.seek(1200)
+  answer.ok()
+  await own
+  refuse()
+  at(1200500)
+  await wait(5)
+  assert.equal(engine.currentTime(), 1200.5)
+  assert.deepEqual(seeks(), ['3600000 IDLE', '1200000 PLAYING'])
+
+  // Seeking the local stream while it plays can block, so the original address opens at the position.
+  globalThis.__relay = () => ({ url: 'http://127.0.0.1:12345/local', close() {} })
+  await begin({ rangeMode: 'three', rangeSeek() {} })
+  refuse()
+  at(5000)
+  await wait(20)
+  delete globalThis.__relay
+  assert.deepEqual(av.calls.filter((c) => c[0] === 'open').map((c) => c[1]), ['http://127.0.0.1:12345/local', opts.url])
+  assert.deepEqual(seeks(), ['3600000 IDLE', '3600000 IDLE'])
+  assert.equal(named('relayFallback').length, 1)
+  assert.equal(engine.currentTime(), 3600)
+  assert.equal(named('error').length, 0)
+
+  // Left meanwhile, a late refusal does nothing.
+  await begin()
+  await engine.stop()
+  refuse()
+  await wait(5)
+  assert.deepEqual(seeks(), ['3600000 IDLE'])
   events.length = 0
 }
 

@@ -7,7 +7,7 @@ const source = readFileSync(new URL('./rangeWorker.js', import.meta.url), 'utf8'
 const block = 4 * 1024 * 1024
 const size = 10 * block
 function setup(mode = 'two') {
-  const calls = [], messages = [], output = [], deadlines = []
+  const calls = [], messages = [], output = [], deadlines = [], waits = []
   let incoming, pump, addr, writable = true
   const net = {
     create: () => 1, bind: (_, a) => { addr = a }, getSockName: () => addr, listen() {}, close() {},
@@ -27,14 +27,15 @@ function setup(mode = 'two') {
   runInNewContext(source, {
     self, TextEncoder, TextDecoder, crypto, AbortController, clearTimeout,
     setTimeout(fn, ms) {
-      if (ms !== 20000) return setTimeout(fn, ms)
-      deadlines.push(fn)
+      if (ms === 500 || ms === 1000) waits.push({ fn, ms })
+      else if (ms === 20000) deadlines.push(fn)
+      else return setTimeout(fn, ms)
     },
     setInterval: fn => { pump = fn }, postMessage: m => messages.push(m),
     fetch: (_, { headers, signal, credentials }) => new Promise((resolve, reject) => {
       const [start, end] = headers.Range.slice(6).split('-').map(Number)
       signal.addEventListener('abort', () => reject(Error('cancel')))
-      calls.push({ start, end, signal, credentials, reply: (status = 206, range = 'bytes ' + start + '-' + end + '/' + size, delta = 0) =>
+      calls.push({ start, end, signal, credentials, drop: () => reject(TypeError('Failed to fetch')), reply: (status = 206, range = 'bytes ' + start + '-' + end + '/' + size, delta = 0) =>
         resolve(new Response(new Uint8Array(end - start + 1 + delta).fill(start / block + 1),
           { status, headers: { 'Content-Range': range } })) })
     }),
@@ -45,7 +46,13 @@ function setup(mode = 'two') {
     incoming = new TextEncoder().encode('GET ' + target + ' HTTP/1.1\r\nRange: bytes=' + range + '\r\n\r\n')
     pump()
   }
-  return { calls, output, messages, get, pump, deadlines, blockWrites: () => { writable = false },
+  // Runs the retry that is due, after checking how long it was told to wait.
+  async function retry(ms) {
+    assert.deepEqual(waits.map(x => x.ms), [ms])
+    waits.shift().fn()
+    await tick()
+  }
+  return { calls, output, messages, get, pump, deadlines, waits, retry, blockWrites: () => { writable = false },
     post: data => self.onmessage({ data }), close: () => self.onmessage({ data: null }) }
 }
 {
@@ -120,6 +127,8 @@ for (const mode of ['three', 'split', 'two']) {
   w.get('0-' + (block + 9))
   w.calls[1].reply(503)
   await tick()
+  assert.equal(w.calls.length, 2, 'waits before asking again')
+  await w.retry(500)
   assert.equal(w.calls.length, 3)
   assert.equal(w.calls[2].start, block)
   assert.equal(w.calls[2].credentials, 'omit')
@@ -138,6 +147,7 @@ for (const mode of ['three', 'split', 'two']) {
   await tick()
   w.pump()
   assert.equal(w.output[1].length, 7)
+  await w.retry(500)
   assert.deepEqual([w.calls[1].start, w.calls[1].end], [7, 9])
   w.calls[1].reply()
   await tick()
@@ -148,18 +158,38 @@ for (const mode of ['three', 'split', 'two']) {
 {
   const w = setup()
   w.get('0-9')
-  w.calls[0].reply(503)
+  // A dropped connection rejects at once. Two spaced retries outlast a second without a network.
+  w.calls[0].drop()
   await tick()
-  w.calls[1].reply(503)
+  await w.retry(500)
+  w.calls[1].drop()
   await tick()
-  assert.equal(w.calls.length, 2)
-  assert.equal(w.messages.at(-1), null)
+  await w.retry(1000)
+  assert.notEqual(w.messages.at(-1), null)
+  w.calls[2].reply(503)
+  await tick()
+  assert.equal(w.calls.length, 3)
+  assert.deepEqual(w.waits, [])
+  assert.equal(w.messages.at(-1), null, 'the third failure ends the relay')
+}
+{
+  // A seek during the wait drops the old range for good.
+  const w = setup()
+  w.get('0-9')
+  w.calls[0].drop()
+  await tick()
+  w.get('5-9')
+  await w.retry(500)
+  assert.deepEqual(w.calls.map(c => c.start), [0, 5])
+  assert.notEqual(w.messages.at(-1), null)
+  w.close()
 }
 {
   const w = setup('three')
   w.get('0-')
   w.deadlines[1]()
   await tick()
+  await w.retry(500)
   assert.deepEqual(w.calls.map(c => c.signal.aborted), [false, true, false, false])
   assert.equal(w.calls[3].start, block)
   w.get('17-')
@@ -174,5 +204,6 @@ for (const args of [[200], [403], [206, 'bytes 0-9/10'], [206, undefined, 1]]) {
   w.calls[0].reply(...args)
   await tick()
   assert.equal(w.messages.at(-1), null, 'invalid range terminates relay')
+  assert.deepEqual(w.waits, [], 'without asking again')
   assert.equal(w.output.length, 1)
 }

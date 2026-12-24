@@ -666,6 +666,8 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow, noTranscode) => {
   timers.push(id)
 }
 
+// A start seek lands on a keyframe, which can be this far ahead of the position asked for.
+const RESUME_NEAR_MS = 15000
 const openAvplay = async (o) => {
   const mine = gen
   tz = tz || (await import('../platform/tizen/video.js'))
@@ -740,37 +742,77 @@ const openAvplay = async (o) => {
   // stuck at the start, so those seek after play instead.
   let deferredMs = null
   let postPlayMs = 0
+  let resumeSeek = null
+  // Set when AVPlay turns the IDLE seek down after taking it, until its clock shows where it really plays.
+  let idleRefused = false
   if (!o.isLive && o.startSeconds > 0) {
     const ms = Math.floor(o.startSeconds * 1000)
+    const onRefused = () => {
+      // A newer open or seek has its own answer, and a group sets its own position.
+      if (mine !== gen || avSeekAt || o.hold || isTranscode) return
+      idleRefused = true
+      postPlayMs = ms
+      startSeek = resumeSeek = { recover: recoverResume }
+    }
     if (isTranscode && isHls) deferredMs = ms
-    else if (o.nativeSub || !tz.avplaySeekIdle(avStreamMs(ms))) {
+    else if (o.nativeSub || !tz.avplaySeekIdle(avStreamMs(ms), onRefused)) {
       if (relay) throw new Error('Local IDLE seek unavailable')
       postPlayMs = ms
     }
   }
-  // Some firmware reports position zero synchronously from prepare or play.
-  const recoverResume = async () => {
-    // A viewer seek can supersede a still-pending resume. If neither lands,
-    // keep the known resume position, never the clock near the start of the file.
+  // Keeps the known resume position, never the clock near the start of the file. False once another
+  // stream took over.
+  const keepResume = () => {
     const to = postPlayMs / 1000
     if (avTime !== to) {
       avTime = to
       emit('time', to)
-      if (mine !== gen) return
     }
+    return mine === gen
+  }
+  // Resolves true when the file is open at the resume position and still the current stream.
+  const reopenAtResume = async (changes) => {
+    const recovery = {}
+    try {
+      await open({ ...o, ...changes, startSeconds: postPlayMs / 1000, slowRetry: false, pausedReload: avPaused }, recovery)
+    } catch {
+      if (recovery.gen === gen) avError('PLAYER_ERROR_SEEK_FAILED')
+      return false
+    }
+    return recovery.gen === gen && !lastError
+  }
+  const recoverResume = async () => {
+    // A viewer seek can supersede a still-pending resume, and neither may land.
+    if (!keepResume()) return
     if (!o.nativeSub) return avError('PLAYER_ERROR_SEEK_FAILED')
     const sub = o.nativeSub.stream
     serverLogger.playback('Playback: the start seek failed, opening at the position without the native subtitle', { positionMs: postPlayMs })
-    const recovery = {}
-    try {
-      await open({ ...o, nativeSub: null, startSeconds: to, slowRetry: false, pausedReload: avPaused }, recovery)
-    } catch {
-      if (recovery.gen === gen) avError('PLAYER_ERROR_SEEK_FAILED')
-      return
-    }
-    if (recovery.gen === gen && !lastError) emit('subFallback', sub)
+    if (await reopenAtResume({ nativeSub: null })) emit('subFallback', sub)
   }
-  const resumeSeek = postPlayMs > 0 && !o.hold ? { recover: recoverResume } : null
+  const seekToResume = () => {
+    recording?.event('seek', postPlayMs)
+    avSeekAt = Date.now()
+    tz.avplaySeek(avStreamMs(postPlayMs)).then(
+      () => {
+        if (mine === gen && startSeek === resumeSeek) startSeek = null
+      },
+      () => {
+        // A seek by the viewer meanwhile has its own answer to wait for.
+        if (mine === gen && startSeek === resumeSeek) resumeSeek.recover()
+      }
+    )
+  }
+  // The file plays from its start after a refused IDLE seek.
+  const retryResume = () => {
+    if (mine !== gen || startSeek !== resumeSeek || !keepResume()) return
+    if (!relay) return seekToResume()
+    // Seeking the local stream while it plays can block the reads it waits for, so the original address takes over.
+    recording?.event('parallelFallback')
+    emit('relayFallback')
+    reopenAtResume({ rangeSeek: null })
+  }
+  // Some firmware reports position zero synchronously from prepare or play.
+  if (postPlayMs > 0 && !o.hold) resumeSeek = { recover: recoverResume }
   startSeek = resumeSeek
   let playIssued = false
   let latch
@@ -819,6 +861,15 @@ const openAvplay = async (o) => {
       const streamMs = Number(ms)
       if (ms == null || !Number.isFinite(streamMs) || streamMs < 0) return
       recording?.time(streamMs)
+      // The refusal alone doesn't say where AVPlay plays from. Zero can still be its report from before play.
+      if (idleRefused && playIssued && streamMs > 0) {
+        idleRefused = false
+        if (startSeek === resumeSeek) {
+          const target = avStreamMs(postPlayMs)
+          if (streamMs >= Math.max(target - RESUME_NEAR_MS, target / 2)) startSeek = null
+          else later(retryResume, 0)
+        }
+      }
       // Until the start's own seek lands, AVPlay reports the file's first moments. The player would take
       // those for the viewer's place, and a reopen or a progress report would lose it.
       if (!startSeek) avTime = streamMs / 1000 + line.offset
@@ -917,19 +968,7 @@ const openAvplay = async (o) => {
     }, STALL_MS)
     if (pendingTracks) pendingTracks.deadline = Date.now() + 5000
     if (deferredMs != null) later(runDeferred, 1500)
-    if (resumeSeek && startSeek === resumeSeek) {
-      recording?.event('seek', postPlayMs)
-      avSeekAt = Date.now()
-      tz.avplaySeek(avStreamMs(postPlayMs)).then(
-        () => {
-          if (mine === gen && startSeek === resumeSeek) startSeek = null
-        },
-        () => {
-          // A seek by the viewer meanwhile has its own answer to wait for.
-          if (mine === gen && startSeek === resumeSeek) resumeSeek.recover()
-        }
-      )
-    }
+    if (resumeSeek && startSeek === resumeSeek && !idleRefused) seekToResume()
     applyPendingTracks()
     // One more pass, since some firmware drops selections made this early.
     later(() => {

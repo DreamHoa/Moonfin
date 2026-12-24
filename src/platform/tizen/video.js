@@ -567,12 +567,20 @@ const avplayClose = () => {
 
 // Sets the start position in IDLE, before prepare, so playback begins at the resume point
 // instead of starting at zero and jumping. False when it can't, so the caller seeks after play.
-export const avplaySeekIdle = (timeMs) => {
+// AVPlay can also turn the seek down after taking the call, which onRefused hears about.
+export const avplaySeekIdle = (timeMs, onRefused) => {
 	if (!isAVPlayAvailable) return false;
 	try {
 		if (webapis.avplay.getState() !== 'IDLE') return false;
-		webapis.avplay.seekTo(Math.max(1000, Math.floor(timeMs)), () => {}, () => {});
-		return true;
+		let refused = false;
+		let returned = false;
+		webapis.avplay.seekTo(Math.max(1000, Math.floor(timeMs)), () => {}, () => {
+			if (refused) return;
+			refused = true;
+			if (returned && onRefused) onRefused();
+		});
+		returned = true;
+		return !refused;
 	} catch (e) {
 		console.warn('[tizenVideo] IDLE seek failed:', e.message);
 		return false;

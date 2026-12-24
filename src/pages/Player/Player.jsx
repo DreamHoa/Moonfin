@@ -1014,8 +1014,8 @@ export default function Player(props) {
     const silo = !!(my.info && my.info.mediaSource && my.info.mediaSource.SiloDelivery)
     return silo && my.subIndex >= 0 ? my.subIndex : undefined
   }
-  // The same item opened again where it is, as it was, and held there when `paused`. Resolves false when it
-  // couldn't, and null when something else took over meanwhile.
+  // The same item opened again where it is, as it was, and held there when `paused`, unless the viewer resumed
+  // meanwhile. Resolves false when it couldn't, and null when something else took over.
   async function reloadHere(paused = false) {
     const mine = my.startGen
     const at = my.pos
@@ -1032,7 +1032,7 @@ export default function Player(props) {
       })
       if (mine !== my.startGen || gone) return null
       if (!info || !info.url) return false
-      await restart(info, at, paused ? { ...keptTracks(info), pausedReload: true } : undefined)
+      await restart(info, at, paused && engine.isPaused() ? { ...keptTracks(info), pausedReload: true } : undefined)
       return true
     } catch (e) {
       if (playback.isEndedOnServer(e)) return null
@@ -3037,7 +3037,8 @@ export default function Player(props) {
       if (step.step === 'reopen') {
         if (step.dropRelay) my.relayFailed = true
         else my.reopened = true
-        if ((await reloadHere()) !== false) return
+        // A paused AVPlay stream can lose its source too, and recovering it isn't a reason to play.
+        if ((await reloadHere(tizen && s.paused)) !== false) return
       }
       if (step.step === 'reopen' || step.step === 'transcode') {
         if (await fallbackStream(tizen, false)) return
@@ -3086,7 +3087,7 @@ export default function Player(props) {
       my.nativeSub = false
       if (stream) nativeFallback(stream)
     }
-    await restart(info, at, {})
+    await restart(info, at, engine.usesAvplay() && s.paused && engine.isPaused() ? { pausedReload: true } : {})
     // The server's stream gets its own wait for a first frame.
     if (s.isLive) my.recovery.tuned()
     return true
