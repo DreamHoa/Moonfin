@@ -454,7 +454,7 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 			// server for a sidecar: the sidecar request makes Jellyfin read the whole
 			// source with ffmpeg first, which on a large remux is minutes of delay and a
 			// second full pass over the media.
-			const inBand = streamUrl && isInBandSubtitleTrack(codec, {
+			const inBand = !pgsOff && streamUrl && isInBandSubtitleTrack(codec, {
 				isExternal: s.IsExternal,
 				container: mediaSource.Container,
 				canStreamInBand: playMethod === PlayMethod.DirectPlay && canRenderEmbeddedPgsInBand()
@@ -478,6 +478,7 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 				(playMethod !== PlayMethod.DirectPlay || !plexReadsFromFile(s, mediaSource.Container, pgsOff));
 			const isBurnIn = (bitmapOnly && !hostRendered) || s.DeliveryMethod === 'Encode' ||
 				(assBurnsIn && isAssSubtitleCodec(codec)) || plexBurns;
+			const isFileSrt = srtInFile && !isBurnIn && !s.IsExternal && (codec === 'srt' || codec === 'subrip');
 			return {
 				index: s.Index,
 				codec: s.Codec,
@@ -498,9 +499,9 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 				// comes over the API because the profile asks the server to extract it, but a
 				// server that can't transcode can't extract either, and then the copy in the
 				// container is the only one text has.
-				isEmbeddedNative: !isBurnIn && !s.IsExternal && s.DeliveryMethod !== 'External' &&
+				isEmbeddedNative: !isFileSrt && !isBurnIn && !s.IsExternal && s.DeliveryMethod !== 'External' &&
 					(isImageBased || (isTextBased && mediaSource.SupportsTranscoding === false)),
-				isFileSrt: srtInFile && !isBurnIn && !s.IsExternal && (codec === 'srt' || codec === 'subrip'),
+				isFileSrt,
 				inBand,
 				inBandText,
 				deliveryUrl: deliveryUrl,
@@ -1164,7 +1165,7 @@ export const getAssFontsUrl = (subtitleStream) => {
 
 // Native <track> elements don't work reliably on webOS, so subtitles are drawn by the app from the
 // server's .js format, which is JSON with a TrackEvents array.
-export const fetchSubtitleData = async (subtitleStream) => {
+export const fetchSubtitleData = async (subtitleStream, signal) => {
 	if (!subtitleStream || !currentSession) return null;
 
 	const {itemId, mediaSourceId, serverCredentials} = currentSession;
@@ -1195,7 +1196,7 @@ export const fetchSubtitleData = async (subtitleStream) => {
 	};
 
 	try {
-		const response = await fetch(`${base}/Stream.js?${auth}`);
+		const response = await fetch(`${base}/Stream.js?${auth}`, {signal});
 		let parsed = null;
 		if (response.ok) {
 			const text = await readSubtitleText(response);
@@ -1212,7 +1213,7 @@ export const fetchSubtitleData = async (subtitleStream) => {
 			throw new Error(`Failed to fetch subtitles: ${response.status}`);
 		}
 		// A server that can't convert to .js at all may still serve the file itself.
-		const file = await fetch(`${base}/Stream.srt?${auth}`);
+		const file = await fetch(`${base}/Stream.srt?${auth}`, {signal});
 		const cues = file.ok ? cuesOf(await readSubtitleText(file)) : null;
 		// A .js with an empty cue list is kept when the file has none either.
 		if (!cues && Array.isArray(parsed?.TrackEvents)) return parsed;

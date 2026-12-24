@@ -779,7 +779,7 @@ export default function Player(props) {
       // Tizen reads an embedded track out of the file itself, unless a transcode leaves it out.
       my.nativeSub = !!(tizen && choice && choice.isEmbeddedNative && info.playMethod !== PM.Transcode)
       if (choice && choice.isFileSrt && !my.nativeSub) {
-        const probe = await probeFileSrt(choice, info.subtitleStreams, playback.fetchSubtitleData)
+        const probe = await probeFileSrt(choice, playback.fetchSubtitleData)
         if (mine !== my.startGen || gone) return
         my.nativeSub = probe.native
         my.askedCues = probe.cues && { index: choice.index, cues: probe.cues }
@@ -817,6 +817,7 @@ export default function Player(props) {
         if (!fallback || !fallback.url) throw e
         info = fallback
         my.info = info
+        my.askedCues = null
         // The transcode carries only the chosen audio and no embedded subtitles, so the subtitle is drawn here or burnt in.
         if (choice) choice = (info.subtitleStreams || []).find((x) => x.index === choice.index) || choice
         if (choice && choice.isBurnIn) my.burnIn = choice.index

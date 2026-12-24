@@ -79,6 +79,8 @@ assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other'), subs('ass', 
 assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other', 'other'), subs('ass', 'ass', 'subrip', 'pgssub', 'pgssub'), 'TEXT', 5), 20)
 // A second PGS track or the ASS one could be what's listed, so that pick is left to the app.
 assert.equal(mapJellyfinTrackToTizen(listed('text/plain', 'other'), subs('subrip', 'ass', 'pgssub'), 'TEXT', 5), null)
+// Missing metadata is not proof of a bitmap. Both remaining SRT tracks still match by position.
+assert.equal(mapJellyfinTrackToTizen(listed('text/plain', undefined), subs('subrip', 'srt'), 'TEXT', 4), 21)
 // Exactly 30 tracks listed isn't proof that the list was cut short. Counting the hidden PGS put every SRT three off.
 const many = subs(...Array(3).fill('pgssub'), ...Array(30).fill('subrip'))
 const thirty = listed(...Array(30).fill('text/plain'))

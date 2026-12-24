@@ -77,8 +77,8 @@ const finishRecording = () => {
   recording = null
 }
 let avTime = 0
-// Where a start that has to play before it can seek is headed, until AVPlay gets there.
-let startSeekTo = null
+// A token, not a time: a viewer can seek to the very same position while resume is pending.
+let startSeek = null
 let avDuration = 0
 let ended = false
 // Each open counts up, so a listener or timer left from the last stream does nothing.
@@ -748,6 +748,9 @@ const openAvplay = async (o) => {
       postPlayMs = ms
     }
   }
+  // Some firmware reports position zero synchronously from prepare or play.
+  const resumeSeek = postPlayMs > 0 && !o.hold ? {} : null
+  startSeek = resumeSeek
   let playIssued = false
   let latch
   const filled = new Promise((resolve) => (latch = resolve))
@@ -797,13 +800,13 @@ const openAvplay = async (o) => {
       recording?.time(streamMs)
       // Until the start's own seek lands, AVPlay reports the file's first moments. The player would take
       // those for the viewer's place, and a reopen or a progress report would lose it.
-      if (startSeekTo == null) avTime = streamMs / 1000 + line.offset
+      if (!startSeek) avTime = streamMs / 1000 + line.offset
       if (!moved && tz.avplayGetState() === 'PLAYING') {
         const advanced = avLastMs != null && streamMs > avLastMs
         avLastMs = streamMs
         if (advanced || Date.now() - avPlayIssuedAt > SETTLE_MS) settle()
       }
-      if (startSeekTo == null) emit('time', avTime)
+      if (!startSeek) emit('time', avTime)
       const now = Date.now()
       if (now - lastTrackTry >= 500) {
         lastTrackTry = now
@@ -892,18 +895,18 @@ const openAvplay = async (o) => {
     }, STALL_MS)
     if (pendingTracks) pendingTracks.deadline = Date.now() + 5000
     if (deferredMs != null) later(runDeferred, 1500)
-    if (postPlayMs > 0 && !o.hold) {
+    if (resumeSeek && startSeek === resumeSeek) {
       recording?.event('seek', postPlayMs)
       avSeekAt = Date.now()
-      const to = (startSeekTo = postPlayMs / 1000)
+      const to = postPlayMs / 1000
       tz.avplaySeek(avStreamMs(postPlayMs)).then(
         () => {
-          if (mine === gen && startSeekTo === to) startSeekTo = null
+          if (mine === gen && startSeek === resumeSeek) startSeek = null
         },
         () => {
           // A seek by the viewer meanwhile has its own answer to wait for.
-          if (mine !== gen || startSeekTo !== to) return
-          startSeekTo = null
+          if (mine !== gen || startSeek !== resumeSeek) return
+          startSeek = null
           if (!o.nativeSub) return
           // The seek never landed. The file opens at the spot itself when no subtitle goes on first, and the
           // player puts that on again once it plays.
@@ -968,7 +971,7 @@ export const open = async (opts) => {
   lastError = null
   pausedError = null
   resumeAt = 0
-  startSeekTo = null
+  startSeek = null
   nativeCues = false
   nativeSub = null
   clearTimeout(cueTimer)
@@ -1213,11 +1216,12 @@ export const seek = async (seconds) => {
     avSeekAt = Date.now()
     recording?.event('seek', to * 1000)
     const mine = gen
-    if (startSeekTo != null) startSeekTo = to
+    const ownSeek = startSeek ? {} : null
+    startSeek = ownSeek
     try {
       await tz.avplaySeek(avStreamMs(to * 1000))
     } finally {
-      if (mine === gen && startSeekTo === to) startSeekTo = null
+      if (mine === gen && startSeek === ownSeek) startSeek = null
     }
   } else if (video) {
     if (line.viaServer && !copyHolds(to)) return viaServer(to)

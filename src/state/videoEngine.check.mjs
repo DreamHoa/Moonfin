@@ -600,8 +600,16 @@ globalThis.__platform = 'tizen'
   const av = makeAvplay({ tracks })
   globalThis.webapis = { avplay: av }
   let answer
+  const play = av.play
+  let idlePosition = 0
+  av.play = () => {
+    play()
+    av.listener.oncurrentplaytime(idlePosition)
+    idlePosition = 0
+  }
   av.seekTo = (ms, ok, fail) => {
     av.calls.push(['seek', ms, av.getState()])
+    if (av.getState() === 'IDLE') idlePosition = ms
     answer = { ok, fail }
   }
   events.length = 0
@@ -629,6 +637,19 @@ globalThis.__platform = 'tizen'
   await own
   av.listener.oncurrentplaytime(1200500)
   assert.equal(engine.currentTime(), 1200.5)
+
+  // Even a repeat of the original target owns its answer. A stale failure must not reopen it.
+  await engine.open(opts)
+  const stale = answer
+  av.calls.length = 0
+  const repeat = engine.seek(3600)
+  stale.fail(new Error('superseded'))
+  await wait(0)
+  av.listener.oncurrentplaytime(100)
+  assert.equal(engine.currentTime(), 3600)
+  assert.ok(!av.calls.some((c) => c[0] === 'open'))
+  answer.ok()
+  await repeat
 
   // A seek that fails opens the file at the position, and the player puts the subtitle on again.
   events.length = 0

@@ -185,6 +185,13 @@ assert.equal(tizenSubs[0].isEmbeddedNative, false)
 // The server's cues come first even here, since AVPlay's have no offset and can't be the second subtitle.
 assert.equal(tizenSubs[1].isEmbeddedNative, false)
 assert.deepEqual(tizenSubs.map((x) => x.isFileSrt), [false, true, false])
+state.source = { SupportsTranscoding: false, MediaStreams: [
+  { Type: 'Video', Index: 0, Codec: 'hevc' },
+  { Type: 'Subtitle', Index: 1, Codec: 'subrip', DeliveryMethod: 'Embed' },
+  { Type: 'Subtitle', Index: 2, Codec: 'subrip', DeliveryMethod: 'Encode' },
+] }
+const embedded = (await movie()).subtitleStreams
+assert.deepEqual(embedded.map((x) => [x.isFileSrt, x.isEmbeddedNative]), [[true, false], [false, false]])
 state.source = {
   DefaultAudioStreamIndex: 1, SupportsTranscoding: false, MediaStreams: [
     { Type: 'Video', Index: 0, Codec: 'hevc' },

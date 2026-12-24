@@ -13,9 +13,9 @@ const TIZEN_TEXT_TRACK_LIMIT = 30;
 const isPlainText = (track) => {
 	try {
 		const info = typeof track.extra_info === 'string' ? JSON.parse(track.extra_info) : track.extra_info;
-		return info?.fourCC?.toLowerCase() === 'text/plain';
+		return info?.fourCC ? info.fourCC.toLowerCase() === 'text/plain' : null;
 	} catch {
-		return false;
+		return null;
 	}
 };
 
@@ -40,7 +40,7 @@ const mapText = (tracks, embedded, target) => {
 		const rest = shown.filter((s) => !isAss(s));
 		if (allPlain && rest.every(isSrt)) readings.push(rest);
 	}
-	const fits = (s, i) => !named || (isHiddenText(s) ? !plain[i] : !isSrt(s) || plain[i]);
+	const fits = (s, i) => !named || plain[i] == null || (isHiddenText(s) ? !plain[i] : !isSrt(s) || plain[i]);
 	const answers = new Set();
 	for (const reading of readings) {
 		// AVPlay lists no more than its limit, so a full list may only be the start.
