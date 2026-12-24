@@ -184,6 +184,16 @@ state.stream = null
 // the video relay and wait for a native selection before drawing any cues.
 const filePgs = async (options) => (await movie(options)).subtitleStreams.find(x => x.index === 3)
 const tizenFile = await movie()
+// A late file plan must neither resurrect a stopped session nor replace the next one.
+let current = true
+const pending = movie({ isCurrent: () => current })
+current = false
+await playback.reportStop(0)
+await pending
+assert.equal(playback.getCurrentSession(), null)
+const newer = await movie({ isCurrent: () => true })
+await movie({ isCurrent: () => false })
+assert.equal(playback.getCurrentSession().playSessionId, newer.playSessionId)
 const first = tizenFile.subtitleStreams.find(x => x.index === 3)
 assert.equal(first.isEmbeddedNative, false)
 assert.equal(first.nativePgsFallback, true)

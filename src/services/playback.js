@@ -946,6 +946,9 @@ export const getPlaybackInfo = async (itemId, options = {}) => {
 	const audioOnlyRemux = playMethod === PlayMethod.Transcode && isVideoCopiedTranscode(mediaSource);
 	const reportedPlayMethod = audioOnlyRemux ? PlayMethod.DirectStream : playMethod;
 
+	// The player can leave or switch items while Emby is answering. Check ownership
+	// before publishing a file session, not just after getPlaybackInfo resolves.
+	if (isEmby && !mediaSource.LiveStreamId && options.isCurrent && !options.isCurrent()) return null;
 	replaceSession({
 		itemId,
 		playSessionId: playbackInfo.PlaySessionId,

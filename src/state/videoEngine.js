@@ -597,7 +597,11 @@ const applyPendingTracks = () => {
   }
 }
 
+// AVPlay can report both a connection error and completion for the same open.
+// The first terminal event owns the outcome, even before the next open starts.
+const avActive = (mine) => mine === gen && !lastError && !ended
 const avError = (type) => {
+  if (lastError || ended) return
   lastError = { code: null, message: String(type || ''), type: String(type || '') }
   emit('error', { ...lastError, kind: 'avplay', relay: !!relay })
 }
@@ -616,13 +620,13 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow, noTranscode) => {
   let advanced = false
   let polling = false
   const id = setInterval(() => {
-    if (mine !== gen) return clearInterval(id)
+    if (!avActive(mine)) return clearInterval(id)
     const now = Date.now()
     // A suspended JS thread gives us no evidence about the player during the gap.
     const gap = embyFile && (now - sampled > 3000 || now < sampled)
     const previous = sampled
     sampled = now
-    const inactive = avPaused || ended || tz.avplayIsSeeking() || seek !== avSeekAt || document.hidden ||
+    const inactive = avPaused || tz.avplayIsSeeking() || seek !== avSeekAt || document.hidden ||
       tz.avplayGetState() !== 'PLAYING'
     const blocked = inactive || gap
     seek = avSeekAt
@@ -693,7 +697,7 @@ const openAvplay = async (o) => {
   if (embyFile && o.rangeSeek && ['three', 'split', 'two'].includes(o.rangeMode) &&
       !o.nativeSub && !source.LiveStreamId && /^mkv$/i.test(source.Container)) {
     const failed = () => {
-      if (mine !== gen) return
+      if (!avActive(mine)) return
       if (rejectRelay) rejectRelay(new Error('Local read failed'))
       else avError('PLAYER_ERROR_CONNECTION_FAILED')
     }
@@ -749,7 +753,7 @@ const openAvplay = async (o) => {
     const ms = Math.floor(o.startSeconds * 1000)
     const onRefused = () => {
       // A newer open or seek has its own answer, and a group sets its own position.
-      if (mine !== gen || avSeekAt || o.hold || isTranscode) return
+      if (!avActive(mine) || avSeekAt || o.hold || isTranscode) return
       idleRefused = true
       postPlayMs = ms
       startSeek = resumeSeek = { recover: recoverResume }
@@ -763,12 +767,13 @@ const openAvplay = async (o) => {
   // Keeps the known resume position, never the clock near the start of the file. False once another
   // stream took over.
   const keepResume = () => {
+    if (!avActive(mine)) return false
     const to = postPlayMs / 1000
     if (avTime !== to) {
       avTime = to
       emit('time', to)
     }
-    return mine === gen
+    return avActive(mine)
   }
   // Resolves true when the file is open at the resume position and still the current stream.
   const reopenAtResume = async (changes) => {
@@ -779,7 +784,7 @@ const openAvplay = async (o) => {
       if (recovery.gen === gen) avError('PLAYER_ERROR_SEEK_FAILED')
       return false
     }
-    return recovery.gen === gen && !lastError
+    return avActive(recovery.gen)
   }
   const recoverResume = async () => {
     // A viewer seek can supersede a still-pending resume, and neither may land.
@@ -804,7 +809,7 @@ const openAvplay = async (o) => {
   }
   // The file plays from its start after a refused IDLE seek.
   const retryResume = () => {
-    if (mine !== gen || startSeek !== resumeSeek || !keepResume()) return
+    if (startSeek !== resumeSeek || !keepResume()) return
     if (!relay) return seekToResume()
     // Seeking the local stream while it plays can block the reads it waits for, so the original address takes over.
     recording?.event('parallelFallback')
@@ -830,7 +835,7 @@ const openAvplay = async (o) => {
   let bufferingAtMs = 0
   tz.avplaySetListener({
     onbufferingstart: () => {
-      if (mine !== gen) return
+      if (!avActive(mine)) return
       recording?.event('buffer')
       bufferingSince = Date.now()
       if (playIssued && !tz.avplayIsSeeking() && bufferingSince - avSeekAt >= 3000) lastRebuffer = bufferingSince
@@ -838,10 +843,10 @@ const openAvplay = async (o) => {
       emit('buffering', true)
     },
     onbufferingprogress: (percent) => {
-      if (mine === gen) recording?.progress(percent)
+      if (avActive(mine)) recording?.progress(percent)
     },
     onbufferingcomplete: () => {
-      if (mine !== gen) return
+      if (!avActive(mine)) return
       recording?.event('filled')
       if (bufferingSince) {
         const context = { positionMs: bufferingAtMs, waitedMs: Date.now() - bufferingSince, bandwidth: tz.avplayGetBandwidth() }
@@ -856,7 +861,7 @@ const openAvplay = async (o) => {
       applyPendingTracks()
     },
     oncurrentplaytime: (ms) => {
-      if (mine !== gen) return
+      if (!avActive(mine)) return
       pausedError = null
       const streamMs = Number(ms)
       if (ms == null || !Number.isFinite(streamMs) || streamMs < 0) return
@@ -886,13 +891,13 @@ const openAvplay = async (o) => {
       }
     },
     onstreamcompleted: () => {
-      if (mine !== gen) return
+      if (!avActive(mine) || !playIssued || pausedError || relaySeeking) return
       recording?.event('completed')
       ended = true
       emit('ended')
     },
     onerror: (type) => {
-      if (mine !== gen) return
+      if (!avActive(mine)) return
       // The seek callback owns recovery while the local read is armed.
       if (relaySeeking) return
       if (rejectRelay) return rejectRelay(new Error('Local prepare failed'))
@@ -905,10 +910,10 @@ const openAvplay = async (o) => {
       avError(type)
     },
     onevent: (type) => {
-      if (mine === gen) recording?.event('native', type)
+      if (avActive(mine)) recording?.event('native', type)
     },
     onsubtitlechange: (dur, text, type) => {
-      if (mine !== gen || !nativeCues || type === 1 || type === '1') return
+      if (!avActive(mine) || !nativeCues || type === 1 || type === '1') return
       clearTimeout(cueTimer)
       emit('cue', avplaySubtitleText(text))
       if (text && dur > 0) cueTimer = setTimeout(() => emit('cue', ''), parseInt(dur, 10))
@@ -927,7 +932,7 @@ const openAvplay = async (o) => {
     rejectRelay = null
     clearTimeout(prepTimer)
   }
-  if (mine !== gen) return
+  if (!avActive(mine)) return
   avReady = true
   // Some firmware resets the display during prepare.
   applyAvDisplay()
@@ -940,7 +945,7 @@ const openAvplay = async (o) => {
   // since the event isn't guaranteed.
   if (isTranscode || isHls) await Promise.race([filled, wait(3000)])
   if (o.startDelayMs > 0) await wait(o.startDelayMs)
-  if (mine !== gen) return
+  if (!avActive(mine)) return
   const start = () => {
     playIssued = true
     moved = false
@@ -957,11 +962,11 @@ const openAvplay = async (o) => {
       watchStall(mine, embyFile, (since) => lastRebuffer > 0 && (lastRebuffer === bufferingSince || lastRebuffer >= since), detectSlow, noTranscode)
     }
     later(() => {
-      if (mine === gen && !moved && tz.avplayGetState() === 'PLAYING') settle()
+      if (avActive(mine) && !moved && tz.avplayGetState() === 'PLAYING') settle()
     }, SETTLE_MS + 500)
     // A set can take the play and never start, which would leave the spinner up for good.
     later(() => {
-      if (mine !== gen || moved || lastError) return
+      if (!avActive(mine) || moved) return
       lastError = { code: null, message: `never started, AVPlay ${tz.avplayGetState()}` }
       recording?.event('startFailed')
       emit('error', { ...lastError, kind: 'start' })
@@ -972,7 +977,7 @@ const openAvplay = async (o) => {
     applyPendingTracks()
     // One more pass, since some firmware drops selections made this early.
     later(() => {
-      if (mine !== gen) return
+      if (!avActive(mine)) return
       reassertNativeSubtitle()
       applyPendingTracks()
     }, 4000)
@@ -983,7 +988,13 @@ const openAvplay = async (o) => {
     if (o.hold) deferredMs = null
     avPaused = true
     heldPlay = start
-    emit('held')
+    // READY can sit on an earlier keyframe indefinitely without a time callback.
+    // Only a completed IDLE seek has a frame here; a post-play seek is still pending.
+    if (o.hold) emit('held')
+    else {
+      const frameMs = startSeek || deferredMs != null ? null : tz.avplayClockMs()
+      emit('held', frameMs > 0 ? frameMs / 1000 + line.offset : avTime)
+    }
     return
   }
   start()
