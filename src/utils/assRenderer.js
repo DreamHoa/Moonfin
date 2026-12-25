@@ -107,7 +107,7 @@ export const setAssFontScale = (renderer, scale) => {
 	renderer.setTrack(scaleAssFontSizes(track.script, scale));
 };
 
-const fetchScript = async (url) => {
+export const fetchScript = async (url) => {
 	try {
 		const response = await window.fetch(url);
 		return response.ok ? await response.text() : null;
@@ -116,13 +116,26 @@ const fetchScript = async (url) => {
 	}
 };
 
-export const initAssCanvasRenderer = async (canvasElement, subtitleUrl, fontsUrl, onError) => {
-	if (!canvasElement || !subtitleUrl) return null;
+// Whether an answer is a script at all. A server that can't extract a track can also send an empty 200.
+export const isAssScript = (script) => /^\s*\[Script Info\]/im.test(script || '') && /^Dialogue:/m.test(script);
+
+// Hands a renderer the same track with more lines in it.
+export const setAssScript = (renderer, script) => {
+	const track = tracks.get(renderer);
+	if (!track || !renderer.setTrack) return;
+	track.script = script;
+	track.events = null;
+	renderer.setTrack(scaleAssFontSizes(script, track.scale));
+};
+
+// ready is a script read already, which leaves nothing to fetch.
+export const initAssCanvasRenderer = async (canvasElement, subtitleUrl, fontsUrl, onError, ready = null) => {
+	if (!canvasElement || !(subtitleUrl || ready)) return null;
 	canvasElement.width = window.innerWidth || canvasElement.clientWidth || 1920;
 	canvasElement.height = window.innerHeight || canvasElement.clientHeight || 1080;
 	// Read here rather than in the worker so it can be scaled and listed. If it can't be, the
 	// worker fetches the URL itself.
-	const script = await fetchScript(subtitleUrl);
+	const script = ready || await fetchScript(subtitleUrl);
 	if (script === null) return createRenderer({canvas: canvasElement, subUrl: subtitleUrl, fonts: fontsUrl}, onError);
 	const scale = fontScale;
 	const renderer = await createRenderer({canvas: canvasElement, subContent: scaleAssFontSizes(script, scale), fonts: fontsUrl}, onError);

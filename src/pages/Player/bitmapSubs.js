@@ -8,11 +8,15 @@ import {
   assTimelineEvents,
   setAssTime,
   setAssFontScale,
+  setAssScript,
+  fetchScript,
+  isAssScript,
   clearAssCanvas,
 } from '../../utils/assRenderer.js'
 import { initPgsCanvasRenderer, disposePgsRenderer } from '../../utils/pgsRenderer.js'
 import { waitForAssReady } from '../../utils/assRendererReady.js'
 import { createInBandPgsSource } from '../../utils/mkvPgsSource.js'
+import { createInBandTextSource } from '../../utils/mkvTextSource.js'
 import { createSupWindowRenderer } from './supWindow.js'
 import { indexedPgsRenderer } from './indexedPgsRenderer.js'
 import * as playback from '../../services/playback.js'
@@ -22,14 +26,30 @@ let ass = null
 let pgs = null
 let preparingPgs = null
 let gen = 0
+// The file reader behind an ASS track the server couldn't give, and its fonts' addresses.
+let assFile = null
+let fontUrls = []
+// While paused nothing calls tick, so a picture still loading is drawn from here.
+let still = false
+let redraw = null
+const STILL_REDRAW_MS = 250
+const STILL_REDRAWS = 80
+const stopRedraw = () => {
+  clearInterval(redraw)
+  redraw = null
+}
 
 export const canDrawAss = () => supportsAssRenderer()
 
-export const stop = () => {
+const reset = () => {
   gen++
   if (preparingPgs) preparingPgs.dispose()
   preparingPgs = null
+  if (assFile) assFile.dispose()
+  assFile = null
   if (ass) disposeAssRenderer(ass)
+  fontUrls.forEach((url) => URL.revokeObjectURL(url))
+  fontUrls = []
   if (pgs) disposePgsRenderer(pgs)
   if (ass || pgs) clearAssCanvas(subtitleCanvas())
   ass = null
@@ -37,22 +57,100 @@ export const stop = () => {
   pgsStream = null
 }
 
+export const stop = () => {
+  stopRedraw()
+  reset()
+}
+
+// How long the server gets before the track is read out of the file instead.
+const SERVER_ASS_MS = 10000
+const FONTS_MS = 10000
+
+const useAss = (r, fontScale) => {
+  ass = r
+  setAssFontScale(r, fontScale)
+  fitAss(subtitleRect())
+}
+
+// The track's own header and the lines near the playhead out of the MKV, for a server that has no
+// script to give. The renderer is handed the script again as more lines come in.
+const startAssFromFile = async (stream, fontScale, onError, mine) => {
+  const lines = []
+  const source = createInBandTextSource({
+    streamUrl: stream.fileText.streamUrl,
+    subtitleOrdinal: stream.fileText.ordinal,
+    language: stream.fileText.language,
+    ass: true,
+    gentle: true,
+    getTime: () => clock,
+    onEvents: (events) => {
+      if (assFile !== source) return
+      lines.push(...events)
+      if (ass) setAssScript(ass, source.script(lines))
+    },
+  })
+  assFile = source
+  if (!(await source.ready) || !source.isAss) {
+    source.dispose()
+    if (assFile === source) assFile = null
+    return false
+  }
+  const fonts = mine === gen ? await source.readFonts(FONTS_MS) : []
+  if (mine !== gen) return false
+  const draw = async (urls) => {
+    const r = await initAssCanvasRenderer(subtitleCanvas(), null, urls, (err) => {
+      if (mine !== gen || (ass && ass !== r)) return
+      // A font the engine can't take shouldn't cost the lines.
+      if (!urls.length) return onError(err)
+      ass = null
+      draw([])
+    }, source.script(lines))
+    if (mine !== gen) {
+      disposeAssRenderer(r)
+      return false
+    }
+    if (r) useAss(r, fontScale)
+    return !!r
+  }
+  fontUrls = fonts.map((font) => URL.createObjectURL(new Blob([font.bytes])))
+  return draw(fontUrls)
+}
+
 // Resolves true once the track draws. A newer start or a stop in between throws this one away.
-export const startAss = async (stream, fontScale, onError) => {
-  stop()
+// at is the player's clock in seconds, where reading a track out of the file starts.
+export const startAss = async (stream, fontScale, onError, at = 0) => {
+  reset()
   const mine = gen
   const url = playback.getAssSubtitleUrl(stream)
   if (!url) return false
-  const r = await initAssCanvasRenderer(subtitleCanvas(), url, playback.getAssFontsUrl(stream), onError)
+  clock = Math.max(0, at)
+  let fromFile = false
+  const failed = async (err) => {
+    if (mine !== gen) return
+    if (fromFile || !stream.fileText) return onError(err)
+    fromFile = true
+    ass = null
+    if (!(await startAssFromFile(stream, fontScale, onError, mine)) && mine === gen) onError(err)
+  }
+  let script = null
+  if (stream.fileText) {
+    const asked = fetchScript(url)
+    script = await Promise.race([asked, new Promise((resolve) => setTimeout(resolve, SERVER_ASS_MS, null))])
+    if (mine !== gen) return false
+    if (!isAssScript(script)) {
+      fromFile = true
+      if (await startAssFromFile(stream, fontScale, onError, mine)) return true
+      // A server that's only slow is still the last chance.
+      if (mine === gen) script = await asked
+      if (mine !== gen || !isAssScript(script)) return false
+    }
+  }
+  const r = await initAssCanvasRenderer(subtitleCanvas(), url, playback.getAssFontsUrl(stream), failed, script)
   if (mine !== gen) {
     disposeAssRenderer(r)
     return false
   }
-  ass = r
-  if (r) {
-    setAssFontScale(r, fontScale)
-    fitAss(subtitleRect())
-  }
+  if (r) useAss(r, fontScale)
   return !!r
 }
 
@@ -118,7 +216,7 @@ let pgsStream = null
 
 // at is the player's clock in seconds, where an in-band track starts reading.
 export const startPgs = async (stream, at = 0, tryNative = null) => {
-  stop()
+  reset()
   const mine = gen
   clock = Math.max(0, at)
   let r = stream.inBand ? await startInBandPgs(subtitleCanvas(), stream, clock) : null
@@ -141,7 +239,7 @@ export const startPgs = async (stream, at = 0, tryNative = null) => {
   return !!r
 }
 
-export const tick = (seconds) => {
+const draw = (seconds) => {
   clock = Math.max(0, seconds)
   if (ass) setAssTime(ass, seconds)
   else if (pgs) {
@@ -154,8 +252,21 @@ export const tick = (seconds) => {
   }
 }
 
+export const tick = (seconds) => {
+  stopRedraw()
+  draw(seconds)
+  if (!still || ass || !(pgs || preparingPgs)) return
+  let left = STILL_REDRAWS
+  redraw = setInterval(() => {
+    if (!still || !left--) stopRedraw()
+    else if (pgs) draw(seconds)
+  }, STILL_REDRAW_MS)
+}
+
 // Playing lets the ASS worker run its own clock between ticks, so animated lines move smoothly.
 export const setPaused = (paused, seconds) => {
+  still = paused
+  if (!paused) stopRedraw()
   if (ass && ass.setIsPaused) ass.setIsPaused(paused, Math.max(0, seconds))
 }
 

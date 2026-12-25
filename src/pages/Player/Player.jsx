@@ -1886,6 +1886,8 @@ export default function Player(props) {
     my.cues = Array.isArray(data?.TrackEvents) && data.TrackEvents.length ? data.TrackEvents.slice().sort((a, b) => a.StartPositionTicks - b.StartPositionTicks) : null
     if (!my.cues) {
       if (!triedNative && drawFromFile(stream)) return
+      if (await readFromFile(stream, current)) return
+      if (!current()) return
       serverLogger.error(serverLogger.LOG_CATEGORIES.PLAYBACK, 'Subtitle: fetching text track failed', { stream: describeSubtitleStream(stream) })
       if (!quiet) toast($L('Subtitles could not be loaded'))
       return false
@@ -1903,6 +1905,35 @@ export default function Player(props) {
     stream.isEmbeddedNative = true
     my.nativeSub = true
     serverLogger.playback("Subtitle: the server couldn't send the track, so AVPlay draws it from the file", { stream: describeSubtitleStream(stream) })
+    return true
+  }
+  // Neither the server nor AVPlay has the track, so its lines come out of the MKV near the playhead. An ASS track
+  // only gets here when libass can't draw it, as plain words.
+  async function readFromFile(stream, current) {
+    if (!stream.fileText || !engine.usesAvplay()) return false
+    disposeTextSource()
+    const { streamUrl, ordinal, language } = stream.fileText
+    const source = createInBandTextSource({
+      streamUrl,
+      subtitleOrdinal: ordinal,
+      language,
+      ass: true,
+      gentle: true,
+      getTime: () => engine.currentTime() - my.subDelay,
+      onEvents: (events) => {
+        if (my.textSource !== source) return
+        my.cues = (my.cues || []).concat(events).sort((x, y) => x.StartPositionTicks - y.StartPositionTicks)
+        updateCue(my.pos)
+      },
+    })
+    my.textSource = source
+    const ok = await trackFetch(source.ready)
+    if (my.textSource !== source) return false
+    if (!ok || !current()) {
+      disposeTextSource()
+      return false
+    }
+    serverLogger.playback('Subtitle: reading the embedded text track out of the file', { stream: describeSubtitleStream(stream) })
     return true
   }
   // An SRT track left inside the file is read out of it near the playhead, and only a track that can't be read
@@ -2014,9 +2045,9 @@ export default function Player(props) {
       const onError = (err) => {
         serverLogger.error(serverLogger.LOG_CATEGORIES.PLAYBACK, 'Subtitle: ass renderer errored during playback, falling back to text', { stream: describeSubtitleStream(stream), error: String((err && err.message) || err) })
         bitmapSubs.stop()
-        if (my.subIndex === index) loadCues(stream, true)
+        if (my.subIndex === index) loadCues(stream, quiet)
       }
-      if (await trackFetch(bitmapSubs.startAss(stream, getAssFontScale(subStyle()), onError))) {
+      if (await trackFetch(bitmapSubs.startAss(stream, getAssFontScale(subStyle()), onError, my.pos - my.subDelay))) {
         bitmapSubs.setPaused(engine.isPaused(), my.pos)
         bitmapSubs.tick(my.pos - my.subDelay)
         // The worker reads the whole track and its fonts, which takes a while on a slow TV.
@@ -3332,6 +3363,8 @@ export default function Player(props) {
       s.paused = true
       if (frame != null) syncSubtitles(frame)
     }),
+    // A seek while paused landed, and AVPlay reports no time until it plays.
+    engine.on('frame', (t) => syncSubtitles(t)),
     // An admin ended this item's Silo session: playback stops, the player closes, and the screen behind says why.
     playback.onEndedOnServer(async (endedId, reason) => {
       if (endedId == null || String(endedId) !== String(s.itemId) || my.ending === endedId || my.closing) return

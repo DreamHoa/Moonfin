@@ -25,7 +25,7 @@ const assTicks = (value) => {
 
 // Override blocks come off, and so does whatever a \p tag draws, which is a shape's coordinates
 // rather than words. The split puts each block at an odd index.
-const assLineText = (text) => {
+export const assLineText = (text) => {
 	let drawing = false;
 	return text.split(/(\{[^}]*\})/).map((part, i) => {
 		if (i % 2 === 0) return drawing ? '' : part;
