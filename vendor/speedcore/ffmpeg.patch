@@ -1,0 +1,199 @@
+diff --git a/libavcodec/ac3dec.c b/libavcodec/ac3dec.c
+index 3cc20f3..09d6c2c 100644
+--- a/libavcodec/ac3dec.c
++++ b/libavcodec/ac3dec.c
+@@ -70,6 +70,8 @@ static const uint8_t quantization_tab[16] = {
+ 
+ #if (!USE_FIXED)
+ /** dynamic range table. converts codes to scale factors. */
++/* Raw header words of the last frame, read by speedcore. mix is -1 when absent. */
++int ff_speed_dynrng[6], ff_speed_compr = -1, ff_speed_dialnorm = -31, ff_speed_mix = -1;
+ static float dynamic_range_tab[256];
+ float ff_ac3_heavy_dynamic_range_tab[256];
+ #endif
+@@ -274,9 +276,15 @@ static int ac3_parse_header(AC3DecodeContext *s)
+                 (float)(s->target_level -
+                 s->dialog_normalization[(!s->channel_mode)-i])/6.0f);
+         }
++        if (i == !s->channel_mode) {
++            ff_speed_dialnorm = s->dialog_normalization[0];
++            ff_speed_compr = -1;
++        }
+         if (s->compression_exists[(!s->channel_mode)-i] = get_bits1(gbc)) {
+-            s->heavy_dynamic_range[(!s->channel_mode)-i] =
+-                AC3_HEAVY_RANGE(get_bits(gbc, 8));
++            int word = get_bits(gbc, 8);
++            s->heavy_dynamic_range[(!s->channel_mode)-i] = AC3_HEAVY_RANGE(word);
++            if (i == !s->channel_mode)
++                ff_speed_compr = word;
+         }
+         if (get_bits1(gbc))
+             skip_bits(gbc, 8); //skip language code
+@@ -1126,12 +1134,17 @@ static int decode_audio_block(AC3DecodeContext *s, int blk, int offset)
+                Amplification of quiet sounds is enhanced */
+             int range_bits = get_bits(gbc, 8);
+             INTFLOAT range = AC3_RANGE(range_bits);
++            if (i == !s->channel_mode && blk < 6)
++                ff_speed_dynrng[blk] = range_bits;
+             if (range_bits <= 127 || s->drc_scale <= 1.0)
+                 s->dynamic_range[i] = AC3_DYNAMIC_RANGE(range);
+             else
+                 s->dynamic_range[i] = range;
+-        } else if (blk == 0) {
+-            s->dynamic_range[i] = AC3_DYNAMIC_RANGE1;
++        } else {
++            if (blk == 0)
++                s->dynamic_range[i] = AC3_DYNAMIC_RANGE1;
++            if (i == !s->channel_mode && blk < 6)
++                ff_speed_dynrng[blk] = blk ? ff_speed_dynrng[blk - 1] : 0;
+         }
+     } while (i--);
+ 
+diff --git a/libavcodec/ac3dec.h b/libavcodec/ac3dec.h
+index 98de7b5..5e6b8e5 100644
+--- a/libavcodec/ac3dec.h
++++ b/libavcodec/ac3dec.h
+@@ -276,6 +276,7 @@ static void ff_eac3_apply_spectral_extension(AC3DecodeContext *s);
+ 
+ #if (!USE_FIXED)
+ extern float ff_ac3_heavy_dynamic_range_tab[256];
++extern int ff_speed_dynrng[6], ff_speed_compr, ff_speed_dialnorm, ff_speed_mix;
+ #endif
+ 
+ #endif /* AVCODEC_AC3DEC_H */
+diff --git a/libavcodec/ac3enc.c b/libavcodec/ac3enc.c
+index 3649289..df8292a 100644
+--- a/libavcodec/ac3enc.c
++++ b/libavcodec/ac3enc.c
+@@ -1102,11 +1102,41 @@ static av_cold void bit_alloc_init(AC3EncodeContext *s)
+  * Bits based on fixed parameters have already been counted, so now we just
+  * have to add the bits based on parameters that change during encoding.
+  */
++int ff_speed_enc_dynrng[6], ff_speed_enc_compr = -1, ff_speed_enc_mix = -1;
++
++/* The source's downmix levels, so a stereo TV balances speech as it does at 1x. */
++static void speed_mix_levels(AC3EncodeContext *s)
++{
++    AC3EncOptions *opt = &s->options;
++    int mix = ff_speed_enc_mix;
++
++    if (s->eac3) {
++        opt->eac3_mixing_metadata = mix >= 0 && s->channel_mode > AC3_CHMODE_STEREO;
++        opt->preferred_stereo_downmix = mix >> 12 & 3;
++        s->ltrt_center_mix_level   = mix >> 9 & 7;
++        s->loro_center_mix_level   = mix >> 6 & 7;
++        s->ltrt_surround_mix_level = mix >> 3 & 7;
++        s->loro_surround_mix_level = mix & 7;
++    } else if (mix >= 0) {
++        s->center_mix_level   = mix >> 4 & 3;
++        s->surround_mix_level = mix >> 2 & 3;
++        opt->dolby_surround_mode = mix & 3;
++    }
++}
++
++static int speed_new_dynrng(int blk)
++{
++    return ff_speed_enc_dynrng[blk] != (blk ? ff_speed_enc_dynrng[blk - 1] : 0);
++}
++
+ static void count_frame_bits(AC3EncodeContext *s)
+ {
+     AC3EncOptions *opt = &s->options;
+     int blk, ch;
+-    int frame_bits = 0;
++    int frame_bits = ff_speed_enc_compr >= 0 ? 8 : 0;
++
++    for (blk = 0; blk < s->num_blocks; blk++)
++        frame_bits += 8 * speed_new_dynrng(blk);
+ 
+     /* header */
+     if (s->eac3) {
+@@ -1653,7 +1683,9 @@ static void ac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+         put_bits(pb, 2, opt->dolby_surround_mode);
+     put_bits(pb, 1, s->lfe_on); /* LFE */
+     put_bits(pb, 5, -opt->dialogue_level);
+-    put_bits(pb, 1, 0);         /* no compression control word */
++    put_bits(pb, 1, ff_speed_enc_compr >= 0);
++    if (ff_speed_enc_compr >= 0)
++        put_bits(pb, 8, ff_speed_enc_compr);
+     put_bits(pb, 1, 0);         /* no lang code */
+     put_bits(pb, 1, opt->audio_production_info);
+     if (opt->audio_production_info) {
+@@ -1708,7 +1740,9 @@ static void output_audio_block(AC3EncodeContext *s, PutBitContext *pb, int blk)
+     }
+ 
+     /* dynamic range codes */
+-    put_bits(pb, 1, 0);
++    put_bits(pb, 1, speed_new_dynrng(blk));
++    if (speed_new_dynrng(blk))
++        put_bits(pb, 8, ff_speed_enc_dynrng[blk]);
+ 
+     /* spectral extension */
+     if (s->eac3)
+@@ -1994,6 +2028,7 @@ int ff_ac3_encode_frame(AVCodecContext *avctx, AVPacket *avpkt,
+             return ret;
+     }
+ 
++    speed_mix_levels(s);
+     if (s->bit_alloc.sr_code == 1 || s->eac3)
+         ac3_adjust_frame_size(s);
+ 
+diff --git a/libavcodec/ac3enc.h b/libavcodec/ac3enc.h
+index 5e98ad1..8bd8469 100644
+--- a/libavcodec/ac3enc.h
++++ b/libavcodec/ac3enc.h
+@@ -90,6 +90,9 @@ typedef int64_t CoefSumType;
+ /**
+  * Encoding Options used by AVOption.
+  */
++/* Raw header words for the next frame, set by speedcore. -1 means none. */
++extern int ff_speed_enc_dynrng[6], ff_speed_enc_compr, ff_speed_enc_mix;
++
+ typedef struct AC3EncOptions {
+     /* AC-3 metadata options*/
+     int dialogue_level;
+diff --git a/libavcodec/eac3dec.c b/libavcodec/eac3dec.c
+index 2b3bffd..a1451fa 100644
+--- a/libavcodec/eac3dec.c
++++ b/libavcodec/eac3dec.c
+@@ -336,8 +336,15 @@ static int ff_eac3_parse_header(AC3DecodeContext *s)
+                 (float)(s->target_level - s->dialog_normalization[i])/6.0f);
+         }
+         s->compression_exists[i] = get_bits1(gbc);
++        if (!i) {
++            ff_speed_dialnorm = s->dialog_normalization[0];
++            ff_speed_compr = -1;
++        }
+         if (s->compression_exists[i]) {
+-            s->heavy_dynamic_range[i] = AC3_HEAVY_RANGE(get_bits(gbc, 8));
++            int word = get_bits(gbc, 8);
++            s->heavy_dynamic_range[i] = AC3_HEAVY_RANGE(word);
++            if (!i)
++                ff_speed_compr = word;
+         }
+     }
+ 
+@@ -374,6 +381,8 @@ static int ff_eac3_parse_header(AC3DecodeContext *s)
+                 s->surround_mix_level_ltrt = av_clip(get_bits(gbc, 3), 3, 7);
+                 s->surround_mix_level      = av_clip(get_bits(gbc, 3), 3, 7);
+             }
++            ff_speed_mix = s->preferred_downmix << 12 | s->center_mix_level_ltrt << 9 | s->center_mix_level << 6 |
++                           s->surround_mix_level_ltrt << 3 | s->surround_mix_level;
+         }
+ 
+         /* lfe mix level */
+diff --git a/libavcodec/eac3enc.c b/libavcodec/eac3enc.c
+index 8ef3e7e..96d0e7d 100644
+--- a/libavcodec/eac3enc.c
++++ b/libavcodec/eac3enc.c
+@@ -147,7 +147,9 @@ static void eac3_output_frame_header(AC3EncodeContext *s, PutBitContext *pb)
+     put_bits(pb, 1, s->lfe_on);                 /* LFE channel indicator */
+     put_bits(pb, 5, s->bitstream_id);           /* bitstream id (EAC3=16) */
+     put_bits(pb, 5, -opt->dialogue_level);      /* dialogue normalization level */
+-    put_bits(pb, 1, 0);                         /* no compression gain */
++    put_bits(pb, 1, ff_speed_enc_compr >= 0);
++    if (ff_speed_enc_compr >= 0)
++        put_bits(pb, 8, ff_speed_enc_compr);
+     /* mixing metadata*/
+     put_bits(pb, 1, opt->eac3_mixing_metadata);
+     if (opt->eac3_mixing_metadata) {

@@ -9,6 +9,8 @@
 | 1080p HEVC，3.58 Mbps | 1.498×、1.499× | AC3 5.1 → AAC 立体声 | 音画感觉同步。SubRip 切速卡句，切轨后消失。原速 ASS 也加载异常 |
 | 4K HEVC Main 10，15.32 Mbps | 1.495×、1.486× | EAC3 5.1 → AAC 立体声 | 当前内嵌 PGS 在原速和倍速下均正常，未测试更换 PGS 轨道 |
 
+本文的声音部分记录的是旧的 AAC 双声道做法。新做法保留 Dolby 5.1，待真机验收，见[倍速声音](bu8000-speed-audio.md)。
+
 ## 如何试用
 
 1. 打开 Moonfin SolidTV，选择 Emby 直放的 MKV。使用片内 48 kHz AC3 或 EAC3 音轨，源视频不超过 40 帧/秒。
@@ -19,7 +21,7 @@
 
 **当前实装。** 测试包从 `a4c7cd2d` 加本地音频改动构建，改动随后提交为 `8953b97e`。未签名包摘要前缀 `DFF96E0C`，已核对实载 `index-legacy-rPE-XZ4b.js`。260 项源码检查及 149 个 legacy 脚本的 ES5 检查通过。用户试听反馈倍速比原速响，具体音轨和差值未核实。后续录音对照在播放前取消，没有录音分析结果。验收基线仍为 `239912d`。
 
-[混音实现](../src/platform/tizen/speedAudio.js)只对六声道输入增加最高 2 倍增益。左右声道共用峰值保护，编码前采样峰值限制在 0.89，增益逐帧恢复。[回归检查](../src/platform/tizen/speedAudio.check.mjs)覆盖各声道贡献、拼接边界、峰值及恢复。峰值保护无法保证原速和倍速听起来一样响。
+[混音实现](https://github.com/DreamHoa/Moonfin/blob/9edc03b1/src/platform/tizen/speedAudio.js)只对六声道输入增加最高 2 倍增益。左右声道共用峰值保护，编码前采样峰值限制在 0.89，增益逐帧恢复。[回归检查](https://github.com/DreamHoa/Moonfin/blob/9edc03b1/src/platform/tizen/speedAudio.check.mjs)覆盖各声道贡献、拼接边界、峰值及恢复。峰值保护无法保证原速和倍速听起来一样响。
 
 同一段双音轨样片先后经过两版 1.5× 处理，再解码输出的 AAC。全段均方根电平如下，单位为 dBFS。
 
@@ -43,7 +45,7 @@
 
 ## 初版实现与版本（653C5D5D）
 
-电视本地通过三路预读读取 MKV。[文件头改写](../src/platform/tizen/speedPlan.js)把时间刻度改为 666667 纳秒，调整视频帧默认时长，保留原压缩视频。Worker 对选中的音轨先解码并混成立体声，再通过波形相似重叠相加做[保调变速](../src/platform/tizen/speedAudio.js)。每 1536 个输入采样生成 1024 个输出采样，编码为 48 kHz、128 kbps 的 AAC-LC。[数据流改写](../src/platform/tizen/speedStream.js)用 EBML Void 填充空位，文件长度和 Cluster 位置不变。AVPlay 以正常速度播放缩短后的文件。[引擎](../src/state/videoEngine.js)将播放位置换算回原片秒数，供进度、应用字幕和续播使用。
+电视本地通过三路预读读取 MKV。[文件头改写](../src/platform/tizen/speedPlan.js)把时间刻度改为 666667 纳秒，调整视频帧默认时长，保留原压缩视频。Worker 对选中的音轨先解码并混成立体声，再通过波形相似重叠相加做[保调变速](https://github.com/DreamHoa/Moonfin/blob/9edc03b1/src/platform/tizen/speedAudio.js)。每 1536 个输入采样生成 1024 个输出采样，编码为 48 kHz、128 kbps 的 AAC-LC。[数据流改写](../src/platform/tizen/speedStream.js)用 EBML Void 填充空位，文件长度和 Cluster 位置不变。AVPlay 以正常速度播放缩短后的文件。[引擎](../src/state/videoEngine.js)将播放位置换算回原片秒数，供进度、应用字幕和续播使用。
 
 | 阶段 | 核对结果 |
 | --- | --- |

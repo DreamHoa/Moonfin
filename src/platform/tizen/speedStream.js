@@ -1,10 +1,16 @@
 // Classic worker, shared by the live relay and the local byte-stream tests.
 // Parse just enough EBML to locate audio blocks. Video payloads pass through,
 // including when an upstream range starts or ends in the middle of a frame.
+// Times keep their source values. The header's TimestampScale makes them 1.5x.
 function speedStream(plan, offset, codec, emit) {
-  const output = [], pending = []
+  const output = [], pending = [], spill = []
   let carry = new Uint8Array(0), skip = 0, queued = 0
   let header = offset === 0 ? plan.header.length : 0
+  let cluster = 0
+  // The output grid: packet n belongs at source time n * period, wherever reading began.
+  let clock = null, claimed = 0, made = 0
+  // The last hole in the source track. Nothing is written for the silence inside it.
+  let hole = [0,0]
   function vint(b, at, id) {
     const first = b[at]
     if (!first) throw Error('invalid vint')
@@ -19,6 +25,11 @@ function speedStream(plan, offset, codec, emit) {
   function element(b, at) {
     const id = vint(b,at,true), len = vint(b,id.next,false)
     return { id:id.value, body:len.next, end:len.next+len.value }
+  }
+  function uint(b, at, end) {
+    let n = 0
+    for (; at < end; at++) n = n*256 + b[at]
+    return n
   }
   function pad(b, i) {
     const n = b.length-i
@@ -43,19 +54,47 @@ function speedStream(plan, offset, codec, emit) {
       emit(b)
     }
   }
-  function packet(aac) {
-    const slot = pending[0]
-    if (!slot) throw Error('extra frame')
-    const t = slot.time + slot.count*32, p = slot.used, len = aac.length+4
-    if (t > 32767 || p+3+len > slot.bytes.length || len > 16382) throw Error('audio overflow')
-    slot.bytes.set([0xa3,64+(len>>8),len,128+plan.selected,t>>8,t,128],p)
-    slot.bytes.set(aac,p+7)
-    slot.used += 3+len
-    slot.count++
-    if (--slot.wait === 0) {
-      pad(slot.bytes,slot.used)
-      pending.shift()
-      release()
+  function put(slot, item) {
+    const len = item.data.length+4, wide = len > 16382 ? 1 : 0
+    const size = 3+wide+len
+    if (slot.used+size > slot.bytes.length) return false
+    const t = item.time-slot.cluster
+    if (t > 32767 || t < -32768) throw Error('audio time')
+    slot.last = slot.used
+    slot.bytes.set([0xa3, ...(wide ? [32+(len>>16),len>>8,len] : [64+(len>>8),len]), 128+plan.selected,t>>8,t,128],slot.used)
+    slot.bytes.set(item.data,slot.used+7+wide)
+    slot.used += size
+    return true
+  }
+  function seal() {
+    while (pending.length && pending[0].end <= made) {
+      const slot = pending.shift(), b = slot.bytes
+      if (b.length-slot.used === 1) {
+        // One spare byte cannot hold a Void. Spend it on a longer size field.
+        const p = slot.last, len = slot.used-p-3
+        if (p == null || b[p+1] < 64) throw Error('slot')
+        b.copyWithin(p+4,p+3,slot.used)
+        b.set([32,len>>8,len],p+1)
+        slot.used++
+      }
+      pad(b,slot.used)
+      slot.wait = false
+    }
+    release()
+  }
+  function drain(final) {
+    let data
+    while ((!final || made < claimed) && (data = codec.read(final))) {
+      const item = { data, time: made*codec.period }
+      const silent = item.time >= hole[0] && item.time+codec.period <= hole[1]
+      // A packet that has outgrown its own place moves to the next one with room.
+      if (!silent && !pending.some(slot => slot.end > made && put(slot,item))) {
+        spill.push(item)
+        // One missing 32 ms packet is better than ending playback.
+        if (spill.length > 16) { spill.shift(); codec.lost() }
+      }
+      made++
+      seal()
     }
   }
   function audio(b, block, n) {
@@ -65,7 +104,7 @@ function speedStream(plan, offset, codec, emit) {
     const dest = new Uint8Array(n)
     if (track.value !== plan.selected) {
       pad(dest,0)
-      queue(dest,0)
+      queue(dest,false)
       return true
     }
     const lace = flags & 6
@@ -87,15 +126,39 @@ function speedStream(plan, offset, codec, emit) {
       }
       sizes.push(len)
     }
-    const slot = queue(dest,count)
-    slot.time = ((b[p]<<8 | b[p+1]) << 16) >> 16
-    slot.used = slot.count = 0
-    for (let i=0; i<count; i++) {
+    const slot = queue(dest,true)
+    slot.cluster = cluster
+    slot.time = cluster + (((b[p]<<8 | b[p+1]) << 16) >> 16)
+    slot.used = 0
+    let opened = clock != null
+    if (opened) {
+      // The codec counts samples. Follow the file when it jumps.
+      const jump = slot.time-clock
+      if (jump > 10000) throw Error('audio jump')
+      if (jump > 25) { hole = [clock,slot.time]; codec.silence(jump); clock = slot.time }
+      if (jump < -25) at = block.end
+    }
+    for (let i=0; i<count && at < block.end; i++) {
       const end = i === count-1 ? block.end : at+sizes[i]
-      if (!Number.isInteger(end) || end-at < 8 || end > block.end) throw Error('lace size')
-      codec.write(b.subarray(at,end),packet)
+      if (!Number.isInteger(end) || end-at < 2 || end > block.end) throw Error('lace size')
+      const packet = b.subarray(at,end)
+      if (!opened) {
+        clock = slot.time
+        claimed = made = Math.max(0,Math.ceil((clock-0.6)/codec.period))
+        codec.open(packet,count > 1,Math.max(0,Math.round((claimed*codec.period-clock)*48)))
+        opened = true
+      }
+      clock += codec.write(packet)
+      while (claimed*codec.period < clock-0.6) claimed++
       at = end
     }
+    slot.end = claimed
+    for (let i=0; i<spill.length;) {
+      if (put(slot,spill[i])) spill.splice(i,1)
+      else i++
+    }
+    drain(false)
+    seal()
     return true
   }
   function push(data, final) {
@@ -109,21 +172,25 @@ function speedStream(plan, offset, codec, emit) {
     while (i < b.length) {
       if (header) {
         const n = Math.min(header,b.length-i)
-        queue(plan.header.subarray(plan.header.length-header, plan.header.length-header+n),0)
+        queue(plan.header.subarray(plan.header.length-header, plan.header.length-header+n),false)
         i += n; header -= n
       } else if (skip) {
         const n = Math.min(skip,b.length-i)
-        queue(b.subarray(i,i+n),0)
+        queue(b.subarray(i,i+n),false)
         i += n; skip -= n
       } else {
         const rest = b.subarray(i)
         if (rest.length < 24 && !final) break
-        if (final && rest.length < 2) { queue(rest,0); i=b.length; break }
+        if (final && rest.length < 2) { queue(rest,false); i=b.length; break }
         const el = element(rest,0)
         if (el.id === 0x1f43b675) skip = el.body
-        else if (el.id === 0xbf) {
+        else if (el.id === 0xe7) {
+          if (rest.length < el.end) break
+          cluster = uint(rest,el.body,el.end)
+          skip = el.end
+        } else if (el.id === 0xbf) {
           if (el.end !== 6) throw Error('CRC')
-          queue(new Uint8Array([236,132,0,0,0,0]),0)
+          queue(new Uint8Array([236,132,0,0,0,0]),false)
           i += 6
         } else if (el.id === 0xa3 || el.id === 0xa0) {
           let block = el
@@ -150,8 +217,7 @@ function speedStream(plan, offset, codec, emit) {
     }
     if (i < b.length) carry = b.slice(i)
     if (final) {
-      codec.finish(packet)
-      release()
+      drain(true)
       if (pending.length || carry.length || skip || header) throw Error('incomplete stream')
     }
   }

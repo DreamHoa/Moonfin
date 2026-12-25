@@ -9,7 +9,7 @@ const pending = new Map()
 const path = '/' + Array.from(crypto.getRandomValues(new Uint32Array(5))).join('-') + '.mkv'
 let source, size, active, lanes
 let prefix, deadline
-let speedPlanData, decoder, encoder
+let speedPlanData, speedCore
 
 function closeSocket(id) {
   try { net.close(id) } catch {}
@@ -192,7 +192,7 @@ function request(id, text) {
     job.end = Math.min(size-1, end+block)
     job.read = job.written = job.next = from
     try {
-      job.stream = speedStream(speedPlanData, from, speedAudio(decoder,encoder), b => {
+      job.stream = speedStream(speedPlanData, from, speedCodec(speedCore, speedPlanData.eac3, stats => postMessage({ speed: stats })), b => {
         const lo = Math.max(0,start-job.written), hi = Math.min(b.length,end+1-job.written)
         job.written += b.length
         if (hi <= lo) return
@@ -261,10 +261,7 @@ self.onmessage = async ({ data }) => {
   speedPlanData = data.plan
   if (speedPlanData) {
     try {
-      const modules = await Promise.all([make_eac3(),make_aac()])
-      decoder = modules[0]
-      encoder = modules[1]
-      speedAudio(decoder,encoder).close()
+      speedCore = await make_speedcore()
     } catch { return fail() }
   }
   net.bind(server, new tv.NetAddress('af_inet', new Uint8Array([127, 0, 0, 1]), 0))

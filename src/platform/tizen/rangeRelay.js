@@ -3,19 +3,20 @@ import { seekReader } from './seekReader.js'
 
 // Only opt in when the TV can provide a private local socket. Unsupported
 // firmware, a failed bind or a slow worker should leave native playback alone.
-export async function startRangeRelay(source, size, failed, mode, speed) {
+// heard gets what the sped-up sound costs, now and then.
+export async function startRangeRelay(source, size, failed, mode, speed, heard) {
   if (!window.tizentvwasm || !Number.isSafeInteger(size) || size <= 0 || !/^https?:\/\//i.test(source)) return null
   let worker, url, plan
   const reader = seekReader(source, size)
   try {
     const scripts = []
     if (speed) {
-      const [{ speedPlan }, codecs, audio, stream, index] = await Promise.all([
-        import('./speedPlan.js'), import('virtual:speed-codecs'),
-        import('./speedAudio.js?raw'), import('./speedStream.js?raw'), reader.speedHeader(),
+      const [{ speedPlan }, core, codec, stream, index] = await Promise.all([
+        import('./speedPlan.js'), import('virtual:speedcore'),
+        import('./speedCodec.js?raw'), import('./speedStream.js?raw'), reader.speedHeader(),
       ])
       plan = speedPlan(index.head, speed, index.cues)
-      scripts.push(codecs.default, '\n', audio.default, '\n', stream.default, '\n')
+      scripts.push(core.default, '\n', codec.default, '\n', stream.default, '\n')
     }
     url = URL.createObjectURL(new Blob([...scripts, workerSource], { type: 'text/javascript' }))
     worker = new Worker(url)
@@ -70,6 +71,7 @@ export async function startRangeRelay(source, size, failed, mode, speed) {
     worker.onmessage = ({ data }) => {
       if (data === 'armed') return armed?.(true)
       if (!data) return error()
+      if (data.speed) return heard?.(data.speed)
       clearTimeout(timer)
       ready = true
       resolve({ url: data, close, seek, speed: !!plan })

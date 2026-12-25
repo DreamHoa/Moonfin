@@ -1,7 +1,7 @@
 import { ID, parseHeader, readElementHeader, readUint } from '../../utils/mkvPgsSource.js'
 
 // All offsets in this plan refer to the original file, including after a seek.
-// Rebuild only the selected audio TrackEntry. Do not move video, subtitles,
+// Keep only the selected audio TrackEntry. Do not move video, subtitles,
 // SeekHead, Cues or any Cluster. TimestampScale also applies to block durations.
 function fillVoid(bytes, start, end) {
   const n = end - start
@@ -70,10 +70,10 @@ export function speedPlan(bytes, choice, cues) {
     if (el.id === ID.Tracks) {
       children(bytes, body, end, (id, at, p, q) => {
         if (id !== ID.TrackEntry) return
-        let num, duration, uid
-        children(bytes, p, q, (field, from, a, b) => {
+        let num, duration, shape
+        children(bytes, p, q, (field, _, a, b) => {
           if (field === ID.TrackNumber) num = readUint(bytes, a, b-a)
-          if (field === 0x73c5) uid = bytes.slice(from,b)
+          if (field === 0xe1) shape = [a,b]
           if (field === 0x23e383) duration = [a,b]
         })
         const t = h.tracks.find(x => x.number === num)
@@ -88,14 +88,11 @@ export function speedPlan(bytes, choice, cues) {
           return
         }
         if (num !== selected.number) return fillVoid(bytes,at,q)
-        // AAC LC AudioSpecificConfig, 48 kHz stereo. Keep the original UID.
-        const fields = [0xd7,0x81,num, ...(uid || [0x73,0xc5,0x81,num]), 0x83,0x81,2,
-          0x86,0x85,65,95,65,65,67, 0x63,0xa2,0x82,0x11,0x90,
-          0xe1,0x89,0xb5,0x84,0x47,0x3b,0x80,0,0x9f,0x81,2]
-        if (fields.length > q-p) throw Error('short track')
-        if (q-p-fields.length === 1) fields.splice(1,1,0x82,0)
-        bytes.set(fields,p)
-        fillVoid(bytes,p+fields.length,q)
+        // The new sound has the same codec, so the entry already describes it.
+        // Only a 7.1 track becomes 5.1.
+        if (shape) children(bytes, shape[0], shape[1], (field, _, a, b) => {
+          if (field === 0x9f && readUint(bytes,a,b-a) > 6) store(bytes,a,b,6)
+        })
         replaced = true
       })
     }
@@ -105,5 +102,5 @@ export function speedPlan(bytes, choice, cues) {
   const offsets = cues.map(c => c.start).filter(n => Number.isSafeInteger(n) && n >= pos)
   if (h.cuesOffset && h.segmentDataOffset + h.cuesOffset > pos) offsets.push(h.segmentDataOffset + h.cuesOffset)
   offsets.push(pos)
-  return { header: bytes.slice(0,pos), audio, selected: selected.number, offsets: offsets.sort((a,b) => a-b) }
+  return { header: bytes.slice(0,pos), audio, selected: selected.number, eac3: selected.codec === 'A_EAC3', offsets: offsets.sort((a,b) => a-b) }
 }

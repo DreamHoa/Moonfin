@@ -2728,11 +2728,11 @@ export default function Player(props) {
     s.speedBusy = true
     s.speed = !s.speed
     if (s.speed) my.relayFailed = false
-    toast(s.speed ? '正在切换到 1.5× · 立体声' : '正在恢复 1×')
+    toast(s.speed ? '正在切换到 1.5×' : '正在恢复 1×')
     moveTextForSpeed()
     try {
       await reopenFile(at)
-      if (current() && !my.stopped && s.speed && engine.playbackRate() === 1.5) toast('1.5× · 立体声')
+      if (current() && !my.stopped && s.speed && engine.playbackRate() === 1.5) toast('1.5×')
     } catch {
       if (!current() || my.stopped) return
       speedFallback()
