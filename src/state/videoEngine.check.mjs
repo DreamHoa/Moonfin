@@ -129,7 +129,7 @@ const makeAvplay = ({ failPrepare = false, tracks, current } = {}) => {
 
 const engine = await import('./videoEngine.js')
 const events = []
-for (const name of ['playing', 'paused', 'time', 'ended', 'error', 'cue', 'subFallback', 'audioMismatch', 'serverSeek', 'duration', 'held', 'slowDirect', 'relayFallback']) {
+for (const name of ['playing', 'paused', 'time', 'ended', 'error', 'cue', 'subFallback', 'audioMismatch', 'serverSeek', 'duration', 'held', 'frame', 'slowDirect', 'relayFallback']) {
   engine.on(name, (d) => events.push([name, d]))
 }
 const named = (n) => events.filter((e) => e[0] === n)
@@ -622,6 +622,27 @@ globalThis.__platform = 'tizen'
       assert.ok(failedAt >= 25000 && failedAt <= 26000, `after 15 s, not ${failedAt}`)
       events.pop()
     }
+    // A stopped picture leaves AVPlay's clock a little past the last callback. Reading that first step isn't
+    // progress, so the buffering before it still leads to a reopen and not to a transcode.
+    for (let phase = 0; phase < 1000; phase += 100) {
+      const before = named('error').length
+      nativeMs = 5000
+      await engine.open({ ...opts, serverType: 'emby' })
+      const from = now
+      let failedAt = 0
+      for (let t = 0; t <= 60000 && !failedAt; t += 100) {
+        now = from + t
+        if (t <= 10000) nativeMs = 5000 + t
+        if (t <= 10000 && t % 500 === 200) av.listener.oncurrentplaytime(nativeMs)
+        if (t === 10100) av.listener.onbufferingstart()
+        if (t === 18100) av.listener.onbufferingcomplete()
+        if (t % 1000 === phase) tick()
+        if (named('error').length > before) failedAt = t
+      }
+      assert.equal(named('error').at(-1)[1].retryDirect, true, `reopened past the clock's last step with the checks at ${phase} ms`)
+      assert.ok(failedAt <= 30000, `soon after 15 s, not ${failedAt}`)
+      events.pop()
+    }
     nativeMs = 63000
     const direct = { ...opts, serverType: 'emby', recoverSlow: true, mediaSource: { ...opts.mediaSource, Bitrate: 32000000 } }
     av.getStreamingProperty = () => '15800000'
@@ -665,6 +686,80 @@ globalThis.__platform = 'tizen'
     globalThis.setInterval = realInterval
     await engine.stop()
   }
+}
+
+// Tizen: play and pause while a paused reopen still loads, where a paused seek landed, and AVPlay's own line
+// when its stream goes.
+{
+  const tracks = [{ type: 'TEXT', index: 2 }]
+  const sub = { index: 3, codec: 'subrip', isTextBased: true }
+  const opts = { url: 'http://s/v.mkv', playMethod: 'DirectPlay', serverType: 'emby', startSeconds: 60,
+    mediaSource: { MediaStreams: [{ Type: 'Video' }] } }
+  const av = makeAvplay({ tracks })
+  av.play = () => {
+    if (av.getState() === 'IDLE') throw new Error('InvalidStateError')
+    av.calls.push(['play'])
+    av.setState('PLAYING')
+  }
+  let clock = 0
+  av.getCurrentTime = () => clock
+  globalThis.webapis = { avplay: av }
+  events.length = 0
+  const plays = () => av.calls.filter((c) => c[0] === 'play').length
+  await engine.open({ ...opts, nativeSub: { stream: sub, streams: [sub] } })
+  engine.pause()
+  av.listener.onsubtitlechange('3000', 'line', 0)
+  assert.deepEqual(named('cue').at(-1), ['cue', 'line'])
+  av.calls.length = 0
+  let opening = engine.open({ ...opts, pausedReload: true })
+  assert.deepEqual(named('cue').at(-1), ['cue', ''], 'the old stream\'s line goes with it')
+  await wait(0)
+  engine.play()
+  assert.equal(engine.isPaused(), false)
+  const held = named('held').length
+  await opening
+  assert.equal(plays(), 1, 'a play pressed while the file opens is kept')
+  assert.equal(named('held').length, held)
+  assert.equal(av.getState(), 'PLAYING')
+
+  engine.pause()
+  av.calls.length = 0
+  opening = engine.open({ ...opts, pausedReload: true })
+  await wait(0)
+  engine.play()
+  engine.pause()
+  assert.equal(engine.isPaused(), true)
+  await opening
+  assert.equal(plays(), 0, 'the last of the two presses counts')
+  assert.equal(named('held').length, held + 1)
+  engine.play()
+  assert.equal(plays(), 1)
+
+  // The original address taking over from a failed local read keeps the press as well.
+  engine.pause()
+  av.calls.length = 0
+  globalThis.__relay = () => ({ url: 'http://127.0.0.1:12345/local', close() {} })
+  const prepare = av.prepareAsync
+  av.prepareAsync = (ok, no) => {
+    av.prepareAsync = prepare
+    setTimeout(() => {
+      engine.play()
+      no(new Error('PLAYER_ERROR_CONNECTION_FAILED'))
+    }, 0)
+  }
+  await engine.open({ ...opts, mediaSource: { ...opts.mediaSource, Container: 'mkv', Size: 9 }, pausedReload: true, rangeMode: 'three', rangeSeek() {} })
+  delete globalThis.__relay
+  assert.deepEqual(av.calls.filter((c) => c[0] === 'open').map((c) => c[1]), ['http://127.0.0.1:12345/local', opts.url])
+  assert.equal(plays(), 1)
+
+  await engine.seek(90)
+  assert.equal(named('frame').length, 0, 'time callbacks carry on by themselves while playing')
+  engine.pause()
+  clock = 118500
+  await engine.seek(120)
+  assert.deepEqual(named('frame'), [['frame', 118.5]])
+  await engine.stop()
+  events.length = 0
 }
 
 // Tizen: an embedded subtitle needs play before the seek to the resume point. Until that lands, the file's first

@@ -4,9 +4,20 @@ import { registerHooks } from 'node:module'
 // Exercise the real start/stop generation guard with a delayed MKV index.
 const stubs = {
   'videoEngine.js': 'export const on = () => {}, subtitleRect = () => null, subtitleCanvas = () => null',
-  'playback.js': 'export const getAssSubtitleUrl = () => null',
+  'playback.js': 'export const getAssSubtitleUrl = () => "s.ass", getAssFontsUrl = () => ["f"]',
   'mkvPgsSource.js': 'export const createInBandPgsSource = () => globalThis.source',
-  'supWindow.js': 'export const createSupWindowRenderer = async () => { globalThis.calls.push("server"); return {} }',
+  'supWindow.js': 'export const createSupWindowRenderer = async () => { globalThis.calls.push("server"); return globalThis.sup || {} }',
+  'mkvTextSource.js': 'export const createInBandTextSource = (o) => globalThis.textSource(o)',
+  'assRenderer.js': `export const supportsAssRenderer = () => true, disposeAssRenderer = (r) => calls.push(['gone', r?.id]),
+    assTimelineEvents = () => null, setAssTime = () => {}, setAssFontScale = () => {}, clearAssCanvas = () => {},
+    fetchScript = (url) => globalThis.script(url), isAssScript = (s) => s === 'good',
+    setAssScript = (r, s) => calls.push(['more', r.id, s]),
+    initAssCanvasRenderer = async (canvas, url, fonts, onError, script) => {
+      const r = { id: ++globalThis.made, onError }
+      globalThis.last = r
+      calls.push(['draw', r.id, url, fonts.length, script])
+      return r
+    }`,
   libpgs: 'export class PgsRenderer {}',
 }
 registerHooks({
@@ -18,7 +29,7 @@ registerHooks({
     return next(spec, ctx)
   },
 })
-const { startPgs, stop } = await import('./bitmapSubs.js')
+const { startPgs, startAss, setPaused, stop, tick } = await import('./bitmapSubs.js')
 const track = { inBand: {}, deliveryUrl: 'fallback.sup' }
 const calls = globalThis.calls = []
 const native = () => { calls.push('native'); return true }
@@ -37,4 +48,75 @@ stop()
 pending.resolve(false)
 assert.equal(await loading, false)
 assert.deepEqual(calls, [])
+
+// ASS: the server's script first, then the file's own, with its fonts and then without.
+const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+globalThis.made = 0
+const ass = { fileText: { streamUrl: 'v.mkv', ordinal: 0 } }
+const errors = []
+const start = (stream = ass) => startAss(stream, 1, (e) => errors.push(e), 50)
+let feed, sources = 0
+globalThis.textSource = ({ onEvents, getTime }) => {
+  sources++
+  assert.equal(getTime(), 50, 'reading starts at the playhead')
+  feed = onEvents
+  return { ready: Promise.resolve(true), isAss: true, readFonts: async () => [{ bytes: new Uint8Array(3) }], script: (l) => 'file' + l.length, dispose() {} }
+}
+globalThis.script = async () => 'good'
+assert.equal(await start(), true)
+assert.deepEqual(calls.splice(0), [['draw', 1, 's.ass', 1, 'good']])
+assert.equal(sources, 0)
+// The engine stops on a font the server can't send, so the file takes over.
+last.onError('font')
+await wait(5)
+assert.deepEqual(calls.splice(0), [['draw', 2, null, 1, 'file0']])
+feed([{}, {}])
+assert.deepEqual(calls.splice(0), [['more', 2, 'file2']])
+last.onError('font')
+await wait(5)
+assert.deepEqual(calls.splice(0), [['draw', 3, null, 0, 'file2']])
+assert.deepEqual(errors, [])
+last.onError('engine')
+assert.deepEqual(errors.splice(0), ['engine'])
+for (const answer of [null, '', '<html>']) {
+  globalThis.script = async () => answer
+  assert.equal(await start(), true)
+  assert.equal(calls.at(-1)[4], 'file0')
+}
+// Nothing to read in the file either.
+globalThis.textSource = () => ({ ready: Promise.resolve(false), dispose() {} })
+calls.length = 0
+assert.equal(await start(), false)
+assert.equal(calls.filter((c) => c[0] === 'draw').length, 0)
+// Other players keep handing the address to the engine.
+assert.equal(await start({}), true)
+assert.deepEqual(calls.at(-1), ['draw', globalThis.made, 's.ass', 1, null])
+// Left while the file is being read.
+const slow = Promise.withResolvers()
+globalThis.textSource = () => ({ ready: slow.promise, isAss: true, readFonts: async () => [], script: () => '', dispose() { calls.push('closed') } })
+calls.length = 0
+const left = start()
+await wait(5)
+stop()
+slow.resolve(true)
+assert.equal(await left, false)
+assert.ok(calls.includes('closed') && !calls.some((c) => c[0] === 'draw'))
+
+// While paused no time comes, so a picture that arrives late is drawn without a tick.
+globalThis.source = { ready: Promise.resolve(false), dispose() {} }
+let drawn = []
+globalThis.sup = { renderAtTimestamp: (t) => drawn.push(t) }
+await startPgs(track, 10)
+setPaused(true, 10)
+tick(40)
+await wait(600)
+assert.ok(drawn.length >= 3 && drawn.every((t) => t === 40), 'drawn again at the same place')
+setPaused(false, 40)
+drawn = []
+await wait(300)
+assert.deepEqual(drawn, [])
+tick(41)
+await wait(300)
+assert.deepEqual(drawn, [41], 'playing, only the clock draws')
+stop()
 console.log('bitmapSubs ok')

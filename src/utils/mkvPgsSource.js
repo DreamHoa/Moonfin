@@ -22,6 +22,7 @@ export const ID = {
 	TrackNumber: 0xd7,
 	TrackType: 0x83,
 	CodecID: 0x86,
+	CodecPrivate: 0x63a2,
 	Language: 0x22b59c,
 	LanguageIETF: 0x22b59d,
 	ContentEncodings: 0x6d80,
@@ -42,7 +43,12 @@ export const ID = {
 	BlockGroup: 0xa0,
 	Block: 0xa1,
 	BlockDuration: 0x9b,
-	SimpleBlock: 0xa3
+	SimpleBlock: 0xa3,
+	Attachments: 0x1941a469,
+	AttachedFile: 0x61a7,
+	FileName: 0x466e,
+	FileMimeType: 0x4660,
+	FileData: 0x465c
 };
 
 const PGS_CODEC_ID = 'S_HDMV/PGS';
@@ -141,7 +147,9 @@ const parseTracks = (bytes, start, size) => {
 			language: '',
 			compressionAlgorithm: null,
 			compressionSettings: null,
-			unsupportedEncoding: false
+			unsupportedEncoding: false,
+			codecPrivate: null,
+			privateCompressed: false
 		};
 		let encodingCount = 0;
 		forEachChild(bytes, bodyStart, bodyStart + header.size, (child, childBody) => {
@@ -154,6 +162,9 @@ const parseTracks = (bytes, start, size) => {
 					break;
 				case ID.CodecID:
 					track.codec = readString(bytes, childBody, child.size);
+					break;
+				case ID.CodecPrivate:
+					track.codecPrivate = bytes.slice(childBody, childBody + child.size);
 					break;
 				case ID.Language:
 					if (!track.language) track.language = readString(bytes, childBody, child.size);
@@ -191,9 +202,12 @@ const parseTracks = (bytes, start, size) => {
 						// Encryption, or a compression entry missing its ContentCompression, can't be undone here.
 						if (type !== 0 || algorithm === null) {
 							track.unsupportedEncoding = true;
-						} else if (scope & 1) {
-							track.compressionAlgorithm = algorithm;
-							track.compressionSettings = settings;
+						} else {
+							if (scope & 1) {
+								track.compressionAlgorithm = algorithm;
+								track.compressionSettings = settings;
+							}
+							if (scope & 2) track.privateCompressed = true;
 						}
 					});
 					// Chained encodings have to be undone in order, which this doesn't do.
@@ -245,7 +259,7 @@ export const parseCues = (bytes, start, size, trackNumber = null) => {
 
 /** Parse the file header: segment data offset, timestamp scale, tracks and cue position. */
 export const parseHeader = (bytes) => {
-	const header = {segmentDataOffset: 0, timestampScale: 1000000, tracks: [], cuesOffset: null};
+	const header = {segmentDataOffset: 0, timestampScale: 1000000, tracks: [], tracksEnd: 0, cuesOffset: null, attachmentsOffset: null};
 	forEachChild(bytes, 0, bytes.length, (element, bodyStart) => {
 		if (element.id !== ID.Segment || element.unknownSize) return;
 		header.segmentDataOffset = bodyStart;
@@ -261,6 +275,7 @@ export const parseHeader = (bytes) => {
 						else if (field.id === ID.SeekPosition) seekPosition = readUint(bytes, fieldBody, field.size);
 					});
 					if (seekId === ID.Cues && seekPosition !== null) header.cuesOffset = seekPosition;
+					if (seekId === ID.Attachments && seekPosition !== null) header.attachmentsOffset = seekPosition;
 				});
 			} else if (child.id === ID.Info) {
 				forEachChild(bytes, childBody, childBody + child.size, (field, fieldBody) => {
@@ -268,6 +283,7 @@ export const parseHeader = (bytes) => {
 				});
 			} else if (child.id === ID.Tracks) {
 				header.tracks = parseTracks(bytes, childBody, child.size);
+				header.tracksEnd = childBody + child.size;
 			}
 		});
 	});
@@ -322,6 +338,14 @@ const concat = (chunks) => {
 // Synchronous, so libpgs can be fed the same way on every webOS version. The input is the exact
 // Matroska block payload.
 const inflate = (bytes) => unzlibSync(bytes);
+
+/** Undo a track's frame compression: zlib, or a stripped prefix. Anything else throws. */
+export const decodeFrame = (bytes, algorithm, settings) => {
+	if (algorithm === null) return bytes;
+	if (algorithm === 0) return inflate(bytes);
+	if (algorithm === 3) return settings?.length ? concat([settings, bytes]) : bytes;
+	throw new Error(`unsupported compression ${algorithm}`);
+};
 
 /**
  * Create a source of .sup bytes for one embedded PGS track of a Matroska file.

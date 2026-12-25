@@ -440,6 +440,8 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 	// player asks the server first and falls back to that (fileSubtitles.js).
 	const srtInFile = directPlay && isTizen() && isMatroskaContainer(mediaSource.Container) &&
 		(creds?.serverType || jellyfinApi.getServerType()) === 'emby';
+	// The same tracks can be read straight out of the file when the server has nothing to give.
+	const textInFile = srtInFile && streamUrl && !mediaSource.LiveStreamId;
 
 	return mediaSource.MediaStreams
 		.filter(s => s.Type === 'Subtitle')
@@ -504,6 +506,8 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 				isFileSrt,
 				inBand,
 				inBandText,
+				fileText: textInFile && !isBurnIn && !s.IsExternal && (isFileSrt || isAssSubtitleCodec(codec)) ?
+					{streamUrl, ordinal: inBandOrdinal, language: s.Language} : null,
 				deliveryUrl: deliveryUrl,
 				deliveryMethod: s.DeliveryMethod,
 				syncKey: s.SiloSyncKey || null

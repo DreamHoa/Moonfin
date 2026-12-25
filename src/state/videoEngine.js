@@ -98,6 +98,8 @@ let timers = []
 // play(). Tizen keeps what play has to do once it comes.
 let holding = false
 let heldPlay = null
+// A viewer's paused reopen that AVPlay can't take a play or pause for yet.
+let pausedOpening = false
 let serverSeekFn = null
 let lastOpts = null
 // webOS's own player sometimes answers a seek in a transcode by putting its clock on the stream's
@@ -651,11 +653,13 @@ const watchStall = (mine, embyFile, bufferedSince, detectSlow, noTranscode) => {
       // also stopped. Never substitute zero for a failed read or roll back a seek.
       const ms = tz.avplayClockMs() * line.rate
       if (ms != null && ms / 1000 > at) {
-        if (!polling) serverLogger.playback('Playback: AVPlay clock advanced without a time callback', { waitedMs })
+        // The clock runs a little past the last callback before a stall. That first step isn't new
+        // progress, so the buffering reported since the callback still counts.
+        if (polling) movedFrom = previous
+        else serverLogger.playback('Playback: AVPlay clock advanced without a time callback', { waitedMs })
         polling = true
         advanced = true
         since = now
-        movedFrom = previous
         at = avTime = ms / 1000
         emit('time', avTime)
         return
@@ -990,7 +994,9 @@ const openAvplay = async (o) => {
     }, 4000)
   }
   if (postPlayMs > 0 && o.hold) tz.avplaySeek(avStreamMs(postPlayMs)).catch(() => {})
-  if (o.hold || o.pausedReload) {
+  pausedOpening = false
+  // Play pressed while the file was opening leaves nothing to hold.
+  if (o.hold || (o.pausedReload && holding)) {
     // The group's position is the group's call, so the resume that would race its seek is dropped.
     if (o.hold) deferredMs = null
     avPaused = true
@@ -1030,6 +1036,7 @@ export const open = async (opts, recovery) => {
   lastOpts = opts
   seekWatch = null
   holding = !!(opts.hold || opts.pausedReload)
+  pausedOpening = !!opts.pausedReload && !opts.hold
   heldPlay = null
   ended = false
   moved = false
@@ -1040,6 +1047,8 @@ export const open = async (opts, recovery) => {
   pausedError = null
   resumeAt = 0
   startSeek = null
+  // The timer that ends AVPlay's own line goes with the old stream, so the line has to go too.
+  if (nativeCues) emit('cue', '')
   nativeCues = false
   nativeSub = null
   clearTimeout(cueTimer)
@@ -1087,8 +1096,9 @@ export const open = async (opts, recovery) => {
         if (relay) {
           recording?.event('parallelFallback')
           emit('relayFallback')
-          return open({ ...opts, rangeSeek: null, speed: null }, recovery)
+          return open({ ...opts, rangeSeek: null, speed: null, pausedReload: !!opts.pausedReload && holding }, recovery)
         }
+        pausedOpening = false
         recording?.event('startFailed')
         finishRecording()
       }
@@ -1143,6 +1153,10 @@ export const play = () => {
     start()
     return
   }
+  if (mode === 'avplay' && pausedOpening) {
+    avPaused = false
+    return
+  }
   if (mode === 'avplay') {
     tz.avplayPlay()
     recording?.event('resume')
@@ -1164,6 +1178,11 @@ export const play = () => {
 
 export const pause = () => {
   if (mode === 'avplay') {
+    if (pausedOpening) {
+      holding = true
+      avPaused = true
+      return
+    }
     // AVPlay throws PLAYER_ERROR_INVALID_STATE on a pause before it plays, so OK while it's still
     // loading does nothing.
     if (tz.avplayGetState() !== 'PLAYING') return
@@ -1283,7 +1302,7 @@ export const seek = async (seconds) => {
     avTime = to
     if (line.rangeSeek) return line.rangeSeek(to)
     if (line.viaServer) return viaServer(to)
-    avSeekAt = Date.now()
+    const at = (avSeekAt = Date.now())
     recording?.event('seek', to * 1000)
     const mine = gen
     const ownSeek = startSeek && { ...startSeek }
@@ -1296,6 +1315,11 @@ export const seek = async (seconds) => {
       return
     }
     if (mine === gen && startSeek === ownSeek) startSeek = null
+    // AVPlay reports no time while paused, so the subtitles hear where the frame is from here.
+    if (mine === gen && avPaused && avSeekAt === at) {
+      const frameMs = tz.avplayClockMs()
+      emit('frame', frameMs > 0 ? frameMs * line.rate / 1000 + line.offset : to)
+    }
   } else if (video) {
     if (line.viaServer && !copyHolds(to)) return viaServer(to)
     const v = video
@@ -1479,6 +1503,7 @@ export const setMuted = (onNow) => {
 
 // Lets go of the stream at once, as an app exit needs.
 export const release = () => {
+  pausedOpening = false
   closeRelay()
   finishRecording()
   gen++
@@ -1487,6 +1512,7 @@ export const release = () => {
 }
 
 export const stop = async () => {
+  pausedOpening = false
   closeRelay()
   finishRecording()
   gen++
