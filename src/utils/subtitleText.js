@@ -23,6 +23,13 @@ const assTicks = (value) => {
 	return m ? ticks(m[1], m[2], m[3], m[4]) : null;
 };
 
+// Kana, Han and Hangul, which the font packed for libass doesn't have. It draws them as empty boxes.
+const EAST_ASIAN = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
+export const needsEastAsianFont = (text) => EAST_ASIAN.test(text || '');
+// The same for a whole script, by its spoken text alone, since a style can have a Chinese name.
+export const scriptNeedsEastAsianFont = (script) => (script || '').split('\n')
+	.some((line) => line.startsWith('Dialogue:') && needsEastAsianFont(line.split(',').slice(9).join(',')));
+
 // Override blocks come off, and so does whatever a \p tag draws, which is a shape's coordinates
 // rather than words. The split puts each block at an odd index.
 export const assLineText = (text) => {

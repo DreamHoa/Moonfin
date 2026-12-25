@@ -17,6 +17,7 @@ import { initPgsCanvasRenderer, disposePgsRenderer } from '../../utils/pgsRender
 import { waitForAssReady } from '../../utils/assRendererReady.js'
 import { createInBandPgsSource } from '../../utils/mkvPgsSource.js'
 import { createInBandTextSource } from '../../utils/mkvTextSource.js'
+import { needsEastAsianFont, scriptNeedsEastAsianFont } from '../../utils/subtitleText.js'
 import { createSupWindowRenderer } from './supWindow.js'
 import { indexedPgsRenderer } from './indexedPgsRenderer.js'
 import * as playback from '../../services/playback.js'
@@ -76,6 +77,9 @@ const useAss = (r, fontScale) => {
 // script to give. The renderer is handed the script again as more lines come in.
 const startAssFromFile = async (stream, fontScale, onError, mine) => {
   const lines = []
+  // Without a font of its own, a Chinese, Japanese or Korean track reads better as the app's plain text.
+  let fonts = []
+  const boxes = (events) => !fonts.length && events.some((event) => needsEastAsianFont(event.Text))
   const source = createInBandTextSource({
     streamUrl: stream.fileText.streamUrl,
     subtitleOrdinal: stream.fileText.ordinal,
@@ -86,7 +90,9 @@ const startAssFromFile = async (stream, fontScale, onError, mine) => {
     onEvents: (events) => {
       if (assFile !== source) return
       lines.push(...events)
-      if (ass) setAssScript(ass, source.script(lines))
+      if (!ass) return
+      if (boxes(events)) onError(new Error('no font for this track'))
+      else setAssScript(ass, source.script(lines))
     },
   })
   assFile = source
@@ -95,7 +101,7 @@ const startAssFromFile = async (stream, fontScale, onError, mine) => {
     if (assFile === source) assFile = null
     return false
   }
-  const fonts = mine === gen ? await source.readFonts(FONTS_MS) : []
+  if (mine === gen) fonts = await source.readFonts(FONTS_MS)
   if (mine !== gen) return false
   const draw = async (urls) => {
     const r = await initAssCanvasRenderer(subtitleCanvas(), null, urls, (err) => {
@@ -103,9 +109,12 @@ const startAssFromFile = async (stream, fontScale, onError, mine) => {
       // A font the engine can't take shouldn't cost the lines.
       if (!urls.length) return onError(err)
       ass = null
-      draw([])
+      fonts = []
+      draw([]).then((ok) => {
+        if (!ok && mine === gen) onError(err)
+      })
     }, source.script(lines))
-    if (mine !== gen) {
+    if (mine !== gen || boxes(lines)) {
       disposeAssRenderer(r)
       return false
     }
@@ -113,7 +122,13 @@ const startAssFromFile = async (stream, fontScale, onError, mine) => {
     return !!r
   }
   fontUrls = fonts.map((font) => URL.createObjectURL(new Blob([font.bytes])))
-  return draw(fontUrls)
+  const drawn = await draw(fontUrls)
+  // The plain text reads the file itself.
+  if (!drawn && assFile === source) {
+    source.dispose()
+    assFile = null
+  }
+  return drawn
 }
 
 // Resolves true once the track draws. A newer start or a stop in between throws this one away.
@@ -145,7 +160,9 @@ export const startAss = async (stream, fontScale, onError, at = 0) => {
       if (mine !== gen || !isAssScript(script)) return false
     }
   }
-  const r = await initAssCanvasRenderer(subtitleCanvas(), url, playback.getAssFontsUrl(stream), failed, script)
+  const urls = playback.getAssFontsUrl(stream)
+  if (!urls.length && scriptNeedsEastAsianFont(script)) return false
+  const r = await initAssCanvasRenderer(subtitleCanvas(), url, urls, failed, script)
   if (mine !== gen) {
     disposeAssRenderer(r)
     return false

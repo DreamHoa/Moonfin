@@ -229,9 +229,12 @@ state.source = { SupportsTranscoding: false, MediaStreams: [
   { Type: 'Video', Index: 0, Codec: 'hevc' },
   { Type: 'Subtitle', Index: 1, Codec: 'subrip', DeliveryMethod: 'Embed' },
   { Type: 'Subtitle', Index: 2, Codec: 'subrip', DeliveryMethod: 'Encode' },
+  { Type: 'Subtitle', Index: 3, Codec: 'ass', DeliveryMethod: 'Embed' },
 ] }
 const embedded = (await movie()).subtitleStreams
-assert.deepEqual(embedded.map((x) => [x.isFileSrt, x.isEmbeddedNative]), [[true, false], [false, false]])
+assert.deepEqual(embedded.map((x) => [x.isFileSrt, x.isEmbeddedNative]), [[true, false], [false, false], [false, false]])
+// AVPlay never lists an ASS track, so waiting on it would end in plain words instead of libass.
+assert.ok(embedded[2].isAss && embedded[2].fileText)
 state.source = {
   DefaultAudioStreamIndex: 1, SupportsTranscoding: false, MediaStreams: [
     { Type: 'Video', Index: 0, Codec: 'hevc' },

@@ -4,13 +4,13 @@ import { registerHooks } from 'node:module'
 // Exercise the real start/stop generation guard with a delayed MKV index.
 const stubs = {
   'videoEngine.js': 'export const on = () => {}, subtitleRect = () => null, subtitleCanvas = () => null',
-  'playback.js': 'export const getAssSubtitleUrl = () => "s.ass", getAssFontsUrl = () => ["f"]',
+  'playback.js': 'export const getAssSubtitleUrl = () => "s.ass", getAssFontsUrl = () => globalThis.fontUrls',
   'mkvPgsSource.js': 'export const createInBandPgsSource = () => globalThis.source',
   'supWindow.js': 'export const createSupWindowRenderer = async () => { globalThis.calls.push("server"); return globalThis.sup || {} }',
   'mkvTextSource.js': 'export const createInBandTextSource = (o) => globalThis.textSource(o)',
   'assRenderer.js': `export const supportsAssRenderer = () => true, disposeAssRenderer = (r) => calls.push(['gone', r?.id]),
     assTimelineEvents = () => null, setAssTime = () => {}, setAssFontScale = () => {}, clearAssCanvas = () => {},
-    fetchScript = (url) => globalThis.script(url), isAssScript = (s) => s === 'good',
+    fetchScript = (url) => globalThis.script(url), isAssScript = (s) => /^good/.test(s),
     setAssScript = (r, s) => calls.push(['more', r.id, s]),
     initAssCanvasRenderer = async (canvas, url, fonts, onError, script) => {
       const r = { id: ++globalThis.made, onError }
@@ -32,6 +32,7 @@ registerHooks({
 const { startPgs, startAss, setPaused, stop, tick } = await import('./bitmapSubs.js')
 const track = { inBand: {}, deliveryUrl: 'fallback.sup' }
 const calls = globalThis.calls = []
+globalThis.fontUrls = ['f']
 const native = () => { calls.push('native'); return true }
 
 globalThis.source = { ready: Promise.resolve(false), dispose() {} }
@@ -91,6 +92,45 @@ assert.equal(calls.filter((c) => c[0] === 'draw').length, 0)
 // Other players keep handing the address to the engine.
 assert.equal(await start({}), true)
 assert.deepEqual(calls.at(-1), ['draw', globalThis.made, 's.ass', 1, null])
+// The packed font has no Chinese, so without a font from the file those lines go back to plain text.
+let bytes = []
+globalThis.textSource = ({ onEvents }) => {
+  feed = onEvents
+  return { ready: Promise.resolve(true), isAss: true, readFonts: async () => bytes, script: (l) => 'file' + l.length, dispose() {} }
+}
+globalThis.script = async () => null
+assert.equal(await start(), true)
+calls.length = 0
+feed([{ Text: 'Yes' }])
+assert.deepEqual([calls.splice(0).length, errors.length], [1, 0])
+feed([{ Text: '\u597d\u7684' }])
+assert.deepEqual([calls.splice(0).length, errors.splice(0).length], [0, 1])
+// Lines already there when the engine is up say so at once, and the reader is closed.
+const chinese = globalThis.textSource
+globalThis.textSource = (o) => {
+  setTimeout(() => o.onEvents([{ Text: '\u597d' }]))
+  return { ...chinese(o), ready: wait(20).then(() => true), dispose() { calls.push('closed') } }
+}
+calls.length = 0
+assert.equal(await start(), false)
+assert.ok(calls.includes('closed'))
+globalThis.textSource = chinese
+bytes = [{ bytes: new Uint8Array(3) }]
+assert.equal(await start(), true)
+calls.length = 0
+feed([{ Text: '\u597d\u7684' }])
+assert.deepEqual([calls[0][0], errors.length], ['more', 0])
+// The server's script is held to the same, by its words and not its style names.
+const server = (style, text) => 'good\nDialogue: 0,0:00:01.00,0:00:02.00,' + style + ',,0,0,0,,' + text
+globalThis.fontUrls = []
+globalThis.script = async () => server('Default', '\u597d')
+assert.equal(await start(), false)
+globalThis.script = async () => server('\u9ed1\u4f53', 'Yes')
+assert.equal(await start(), true)
+globalThis.fontUrls = ['f']
+globalThis.script = async () => server('Default', '\u597d')
+assert.equal(await start(), true)
+globalThis.script = async () => null
 // Left while the file is being read.
 const slow = Promise.withResolvers()
 globalThis.textSource = () => ({ ready: slow.promise, isAss: true, readFonts: async () => [], script: () => '', dispose() { calls.push('closed') } })

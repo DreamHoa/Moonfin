@@ -481,6 +481,8 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 			const isBurnIn = (bitmapOnly && !hostRendered) || s.DeliveryMethod === 'Encode' ||
 				(assBurnsIn && isAssSubtitleCodec(codec)) || plexBurns;
 			const isFileSrt = srtInFile && !isBurnIn && !s.IsExternal && (codec === 'srt' || codec === 'subrip');
+			const fileText = textInFile && !isBurnIn && !s.IsExternal && (isFileSrt || isAssSubtitleCodec(codec)) ?
+				{streamUrl, ordinal: inBandOrdinal, language: s.Language} : null;
 			return {
 				index: s.Index,
 				codec: s.Codec,
@@ -500,14 +502,14 @@ const extractSubtitleStreams = (mediaSource, itemId = null, creds = null, assBur
 				// Bitmap tracks left in the container are AVPlay's to select. Text normally
 				// comes over the API because the profile asks the server to extract it, but a
 				// server that can't transcode can't extract either, and then the copy in the
-				// container is the only one text has.
-				isEmbeddedNative: !isFileSrt && !isBurnIn && !s.IsExternal && s.DeliveryMethod !== 'External' &&
+				// container is the only one text has. AVPlay leaves ASS out of its tracks, so one that can be
+				// read out of the file goes straight to libass.
+				isEmbeddedNative: !isFileSrt && !fileText && !isBurnIn && !s.IsExternal && s.DeliveryMethod !== 'External' &&
 					(isImageBased || (isTextBased && mediaSource.SupportsTranscoding === false)),
 				isFileSrt,
 				inBand,
 				inBandText,
-				fileText: textInFile && !isBurnIn && !s.IsExternal && (isFileSrt || isAssSubtitleCodec(codec)) ?
-					{streamUrl, ordinal: inBandOrdinal, language: s.Language} : null,
+				fileText,
 				deliveryUrl: deliveryUrl,
 				deliveryMethod: s.DeliveryMethod,
 				syncKey: s.SiloSyncKey || null
