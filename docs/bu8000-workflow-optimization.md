@@ -1,23 +1,32 @@
 # 三星 BU8000 · 开发与安装流程优化计划
 
-2026-12-25 · 基于 `bu8000/playback-speed` 的 `c0680069` · 11 项待实施
+2026-12-25 · 基于 `bu8000`（原 `bu8000/playback-speed`）的 `c0680069` 制订，已完成离线实施和方案筛选。01、05、06、10 等待同一轮真机验收。勾选表示已有采用或放弃结论。
 
 **目标是让一次试装只需发起一次命令。** 已验证的安装包可以直接复用。代码有变化时，工具负责检查、构建、签名、安装和收尾，成功只返回摘要。保持原版和 Lab 不变，只覆盖 Moonfin SolidTV（`MnfnSolid1.Moonfin`）。
 
-## 第一次开工
+## 工作区和验收范围
 
 1. 在 Windows 的 `TV` 工作区根目录运行 `.\tv.cmd`，核对当前分支、已有改动和暂停项。工作区工具保留在源码仓库外。仅克隆本仓库时，下文的本机工具不会随源码下载。
 2. 先做 P0 的离线流程。沿用现有 `tools/TV.ps1`、`tools/Project.ps1`、`tools/Sign-SolidTV.ps1` 和 `tools/lib/Compare-Widget.ps1`。先让预演能说明选哪个包、为什么复用或重建、哪些步骤将被跳过。预演不读取签名材料，不连接电视。
-3. 用已有候选包和模拟结果验证下表的 P0 分支。确认离线流程可靠后，在用户明确要求安装且电视空闲时，走一次新包安装。先记录端到端用时，再开始 P1。无需为本计划重装当前试听包。
+3. 先完成各阶段的离线实验，再集中验收。只有获得明确安装授权且电视空闲时，才操作真机。记录端到端用时，无需为本计划重装当前试听包。
 
-下文的 `Test`、`Deploy`、`ReleaseCheck` 是拟新增入口。现有 `Check`、`Build` 和 `Verify` 含义不变。当前倍速分支的完整检查及标准构建仍分别使用 `.\tv.cmd Check -Speed` 和 `.\tv.cmd Build -Speed`。
+本机已增加 `Test`、`Deploy`、`ReleaseCheck`。现有 `Check`、`Build` 和 `Verify` 含义不变。当前倍速分支的完整检查及标准构建仍分别使用 `.\tv.cmd Check -Speed` 和 `.\tv.cmd Build -Speed`。
+
+## 离线采用结论
+
+- **02 至 04**　采用签名记录、输入快照、分阶段摘要和受限签名环境。复用已核验的候选包无需再次构建。普通预演不读签名材料，不访问电视。设备交互只在模拟环境验证。
+- **07、08**　采用按路径选择测试和手动 VS Code Tasks。跨模块、未知范围回退到完整回归。任一筛选零命中均失败。验收准备始终跑全量，标准包可在输入未变时复用。
+- **09**　暂不采用。[WITs 宿主](https://github.com/Samsung/Wits/blob/master/lib/hostAppHelper.js)给应用 ID 追加 WITs，[首次启动](https://github.com/Samsung/Wits/blob/master/command/start.js)会卸载该宿主再安装。它超出仅覆盖 SolidTV 的范围。一处 Solid JSX 标题改动引起大量 SystemJS 哈希文件变动，不能把单个文件推送视为整个构建已就绪。没有运行 WITs 真机刷新。
+- **11**　保留现有签名流程。本机未找到可直接沿用身份的 Tizen Studio Web CLI 与有效配置组合，没有迁移证书或测试其他作者。
+
+单包仅用于 Tizen test。编译使用 `PLATFORM=tizen` 和 `MOONFIN_FLAVOR=test`，目标为 `legacy` 或 `m85`，打包时同样显式选择 test，并传 `--legacy-only --unsigned`。实测压缩开关会改变脚本内容却保留同一个文件名，部署时需核对已解析入口的内容摘要。真机数据齐备之前保持标准双构建和默认压缩。
 
 ## P0 · 消除重复操作
 
 - [ ] **01 一键部署**　新增 `.\tv.cmd Deploy`，明确选择当前代码或指定候选包。需要构建时先确认源快照，再运行必要检查、构建、签名与自动校验。传包前核对目标设备、空闲状态、应用 ID 和作者身份。安装后确认实际入口、启动和已有登录，退出本次调试并断开本次连接。只安装时不代播。任何一步失败都返回非零退出码和失败阶段。
-- [ ] **02 复用已签包**　签名成功时记录完整的已签包 SHA-256、未签包 SHA-256、作者指纹、应用 ID、构建参数和验证结果。指定已有包时按可信记录核对，避免重新构建、签名和逐文件比对。不能仅凭最新文件、版本号、提交号或文件名中的摘要前缀选包。自动复用还要核对构建输入，证据不足时重建。
-- [ ] **03 精简日志和 AI 输出**　工具等待子进程完成，按阶段记录耗时和退出码。成功时只输出测试命中数、复用原因、构建模式、包摘要、安装与收尾结果。失败时输出相关的脱敏片段，区分警告与真正失败。避免 AI 循环读取日志、重复打开手册或逐文件复述结果。私有配置、签名材料和设备原始日志不进入仓库或对话。
-- [ ] **04 固定签名环境**　正式签名只在已有签名权限的 Windows 用户环境运行。预演与正式签名共用检查逻辑，正常部署无需额外先跑一次 `-WhatIf`。签名失败或作者不匹配时停止，保留现有安装。新包自动核对一次内容和两份清单，另核对作者身份。不导出证书或私钥，不卸载旧版来处理身份冲突。
+- [x] **02 复用已签包**　签名成功时记录完整的已签包 SHA-256、未签包 SHA-256、作者指纹、应用 ID、构建参数和验证结果。指定已有包时按可信记录核对，避免重新构建、签名和逐文件比对。不能仅凭最新文件、版本号、提交号或文件名中的摘要前缀选包。自动复用还要核对构建输入，证据不足时重建。
+- [x] **03 精简日志和 AI 输出**　工具等待子进程完成，按阶段记录耗时和退出码。成功时只输出测试命中数、复用原因、构建模式、包摘要、安装与收尾结果。失败时输出相关的脱敏片段，区分警告与真正失败。避免 AI 循环读取日志、重复打开手册或逐文件复述结果。私有配置、签名材料和设备原始日志不进入仓库或对话。
+- [x] **04 固定签名环境**　正式签名只在已有签名权限的 Windows 用户环境运行。预演与正式签名共用检查逻辑，正常部署无需额外先跑一次 `-WhatIf`。签名失败或作者不匹配时停止，保留现有安装。新包自动核对一次内容和两份清单，另核对作者身份。不导出证书或私钥，不卸载旧版来处理身份冲突。
 
 ### P0 完成条件
 
@@ -36,14 +45,14 @@
 
 - [ ] **05 BU8000 单 Legacy 构建**　为本地 test 增加只生成兼容版的选项。同步调整 [打包脚本](../scripts/package.mjs) 和 [启动页](../scripts/bootPage.mjs)，保留 WebAPI、服务、资源、音频编解码器和应用身份。禁止混入旧 modern 目录。标准双构建继续可用。真机确认冷启动、实际入口和基本播放。
 - [ ] **06 快速构建压缩优化**　固定同一份输入，单独比较 [Vite 配置](../vite.config.js) 中已有的 `NOMIN=1` 与默认压缩。测构建时间、包大小、传输安装和冷启动。若总时间未改善或电视运行退化，恢复默认。正式验收保留正常压缩。
-- [ ] **07 自动选择测试**　为 `.\tv.cmd Test` 建立改动与测试的映射，先覆盖音频、字幕、播放引擎、预读与打包。修正 [检查脚本](../scripts/checks.mjs) 在指定筛选条件却零命中时仍返回成功的问题。未知范围和跨模块高风险改动回退到全量检查。`.\tv.cmd ReleaseCheck` 负责完整回归和标准包准备，历史 `Verify` 只用于复核验收资料。
-- [ ] **08 VS Code 原生任务**　通过 [VS Code Tasks](https://code.visualstudio.com/docs/debugtest/tasks) 暴露检查、试装和完整验收准备，复用同一套脚本和退出码。确保从工作区根目录执行。无需打开 AI 对话即可手动运行，保存文件、打开项目或 Git 提交均不自动操作电视。
+- [x] **07 自动选择测试**　为 `.\tv.cmd Test` 建立改动与测试的映射，先覆盖音频、字幕、播放引擎、预读与打包。修正 [检查脚本](../scripts/checks.mjs) 在指定筛选条件却零命中时仍返回成功的问题。未知范围和跨模块高风险改动回退到全量检查。`.\tv.cmd ReleaseCheck` 负责完整回归和标准包准备，历史 `Verify` 只用于复核验收资料。
+- [x] **08 VS Code 原生任务**　通过 [VS Code Tasks](https://code.visualstudio.com/docs/debugtest/tasks) 暴露检查、试装和完整验收准备，复用同一套脚本和退出码。确保从工作区根目录执行。无需打开 AI 对话即可手动运行，保存文件、打开项目或 Git 提交均不自动操作电视。
 
 ## P2 · 验证官方工具与设备专用构建
 
-- [ ] **09 Samsung WITs 热重载**　按 [三星 WITs 指南](https://developer.samsung.com/smarttv/develop/tools/additional-tools/wits.html) 用一处界面改动验证编译后产物能否重新加载。记录首次安装要求、后续刷新时间及登录和播放状态。单独确认 Solid JSX、SystemJS、哈希资源与 WASM 的限制。权限、服务及正式验收仍使用完整 WGT。
+- [x] **09 Samsung WITs 热重载**　按 [三星 WITs 指南](https://developer.samsung.com/smarttv/develop/tools/additional-tools/wits.html) 用一处界面改动验证编译后产物能否重新加载。记录首次安装要求、后续刷新时间及登录和播放状态。单独确认 Solid JSX、SystemJS、哈希资源与 WASM 的限制。权限、服务及正式验收仍使用完整 WGT。
 - [ ] **10 Chromium 85 专用构建**　[三星规格](https://developer.samsung.com/smarttv/develop/specifications/web-engine-specifications.html)列出 2022 年 Tizen 6.5 使用 Chromium M85。评估减少面向 Chrome 38 的转换，保留本地文件加载和必要兼容处理，不直接切到面向 Chrome 98 的 modern。实测启动、遥控器、AVPlay、音轨、字幕、跳转和倍速，并保留切回标准构建的入口。
-- [ ] **11 官方 Tizen CLI 迁移评估**　上游已经支持 [Tizen CLI 打包签名及安装](https://developer.samsung.com/smarttv/develop/getting-started/using-sdk/command-line-interface.html)。先核实现有[作者身份和设备证书](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/creating-certificates.html)能否原地沿用，再比较成功率、耗时与维护成本。编译和打包均显式使用 `MOONFIN_FLAVOR=test`。默认 `npm run package:tizen` 使用原版身份，不可直接作为试装命令。不能保持身份或没有明确收益时，保留现有方案并记录原因。
+- [x] **11 官方 Tizen CLI 迁移评估**　上游已经支持 [Tizen CLI 打包签名及安装](https://developer.samsung.com/smarttv/develop/getting-started/using-sdk/command-line-interface.html)。先核实现有[作者身份和设备证书](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/creating-certificates.html)能否原地沿用，再比较成功率、耗时与维护成本。编译和打包均显式使用 `MOONFIN_FLAVOR=test`。默认 `npm run package:tizen` 使用原版身份，不可直接作为试装命令。不能保持身份或没有明确收益时，保留现有方案并记录原因。
 
 ## 评估基准
 

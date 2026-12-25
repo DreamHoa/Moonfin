@@ -1,0 +1,45 @@
+name: BU8000
+
+# The upstream workflows only run for main. This one covers the BU8000 branch
+# and lives in its own file, so merging upstream never conflicts with it.
+on:
+  workflow_dispatch:
+  push:
+    branches: [bu8000]
+  pull_request:
+    branches: [bu8000]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bu8000-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tests:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/checks.mjs
+
+  # The TV runs the M85 bundle. The legacy one is its fallback.
+  bundles:
+    runs-on: ubuntu-26.04
+    env:
+      MOONFIN_FLAVOR: test
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: node scripts/vite.mjs tizen m85 build
+      - run: node scripts/vite.mjs tizen legacy build
+      - run: node scripts/check-legacy-js.mjs dist/tizen-legacy

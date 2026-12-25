@@ -32,11 +32,15 @@ const bootScript = (modern, legacy) => {
 export const bootTags = (legacyHtml, modernHtml) => ({ legacy: scriptTags(legacyHtml, 'legacy'), modern: scriptTags(modernHtml, 'modern') })
 
 // boot stands in for the boot script, in a package whose update loader picks the bundle instead.
-export const combine = (legacyHtml, modernHtml, { headFirst = '', boot = '' } = {}) => {
-  const { legacy, modern } = bootTags(legacyHtml, modernHtml)
+export const combine = (legacyHtml, modernHtml, { headFirst = '', boot = '', legacyOnly = false } = {}) => {
+  if (legacyOnly && (modernHtml != null || boot)) throw Error('A single bundle cannot include modern tags or OTA')
+  const legacy = scriptTags(legacyHtml, 'legacy')
+  const launcher = legacyOnly
+    ? `<script>window.__moonfinBundle='legacy'</script>${legacy}`
+    : boot || bootScript(scriptTags(modernHtml, 'modern'), legacy)
   const start = legacyHtml.indexOf('<div id="app"></div>')
   const end = legacyHtml.lastIndexOf('</body>')
   if (start < 0 || end < 0 || legacyHtml.indexOf('<head>') < 0) throw new Error('legacy index.html is missing its head, app div or body end')
-  const head = legacyHtml.slice(0, start).replace('<head>', `<head>\n    ${headFirst}${MODERN_PROBE}\n    ${DROP_OTA}`)
-  return `${head}<div id="app"></div>\n    ${boot || bootScript(modern, legacy)}\n  ${legacyHtml.slice(end)}`.replace(/\n(\s*\n)+/g, '\n')
+  const head = legacyHtml.slice(0, start).replace('<head>', `<head>\n    ${headFirst}${legacyOnly ? '' : MODERN_PROBE}\n    ${DROP_OTA}`)
+  return `${head}<div id="app"></div>\n    ${launcher}\n  ${legacyHtml.slice(end)}`.replace(/\n(\s*\n)+/g, '\n')
 }
