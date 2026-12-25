@@ -68,6 +68,13 @@ assert.ok(!withLoader.includes('__moonfinBundle'))
 assert.equal(withLoader.indexOf(MODERN_PROBE), html.indexOf(MODERN_PROBE) - '<script src="$WEBAPIS/webapis/webapis.js"></script>'.length)
 assert.deepEqual(bootTags(legacyHtml, modernHtml), { modern: m.written, legacy: l.written })
 
+const single = combine(legacyHtml, undefined, { legacyOnly: true, headFirst: '<script src="$WEBAPIS/webapis/webapis.js"></script>' })
+assert.ok(single.includes(`<script>window.__moonfinBundle='legacy'</script>${l.written}`))
+assert.ok(single.indexOf('webapis.js') >= 0 && single.indexOf('webapis.js') < single.indexOf('window.early'))
+assert.doesNotMatch(single, /__moonfinModern|nomodule|crossorigin|index-legacy-D|document\.write/)
+assert.throws(() => combine(legacyHtml, modernHtml, { legacyOnly: true }), /single bundle/)
+assert.throws(() => combine(legacyHtml, undefined, { legacyOnly: true, boot: 'ota' }), /single bundle/)
+
 assert.throws(() => combine(legacyHtml.replaceAll('vite-legacy-entry', 'x'), modernHtml), /legacy index.html has no SystemJS entry/)
 assert.throws(() => combine(legacyHtml, modernHtml.replaceAll('vite-legacy-entry', 'x')), /modern index.html has no SystemJS entry/)
 console.log('bootPage ok')

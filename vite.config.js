@@ -15,6 +15,10 @@ import { speedCodecs } from './scripts/speedCodecs.mjs'
 //   scripts, so webOS and Tizen get SystemJS chunks here too, and Vega and Xbox one classic script.
 const platform = process.env.PLATFORM || 'webos'
 const modern = process.env.TARGET === 'modern'
+const m85 = process.env.TARGET === 'm85'
+if (m85 && (platform !== 'tizen' || process.env.MOONFIN_FLAVOR !== 'test')) {
+  throw Error('m85 is only for Tizen test builds')
+}
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
 const src = (p) => resolve(import.meta.dirname, 'src', p)
 
@@ -122,7 +126,8 @@ const legacyConfig = {
     speedCodecs,
     solidPlugin,
     legacy({
-      targets: ['chrome >= 38'],
+      targets: [m85 ? 'chrome >= 85' : 'chrome >= 38'],
+      ...(m85 ? { modernTargets: ['chrome >= 85'] } : {}),
       renderModernChunks: false,
       // Usage detection pulls in ~140 core-js modules, and on Chrome 38 most of them replace native
       // Symbol, Map, Set, Promise, typed arrays and Array methods with slower JS ones. Only add what
@@ -153,13 +158,14 @@ const legacyConfig = {
       // Plain assignment for class fields and object spread instead of a defineProperty per key.
       assumptions: BABEL_ASSUMPTIONS,
     }),
-    chrome38Fix,
-    es5Output,
+    // Keep SystemJS and the polyfills on M85, skip the Chrome 38 post-processing.
+    ...(m85 ? [eagerOutput] : [chrome38Fix, es5Output]),
   ],
   build: {
-    minify: false,
+    ...(m85 ? { target: 'chrome85' } : {}),
+    minify: m85 && !process.env.NOMIN ? 'oxc' : false,
     modulePreload: { polyfill: false },
-    outDir: `dist/${platform}-legacy`,
+    outDir: `dist/${platform}-${m85 ? 'm85' : 'legacy'}`,
     assetsInlineLimit: 0,
     chunkSizeWarningLimit: 4000,
     rolldownOptions: { transform: { assumptions: { setPublicClassFields: true } }, output: bootChunk },

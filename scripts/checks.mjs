@@ -1,5 +1,5 @@
 // Runs every *.check.mjs under src and scripts, with the browser export condition so solid-js
-// loads its reactive build. Exits non-zero when any fails.
+// loads its reactive build. Each optional path filter must match at least one test.
 import { readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -16,8 +16,13 @@ const walk = (d) => {
 }
 walk(join(root, 'src'))
 walk(join(root, 'scripts'))
-const only = process.argv[2]
-const run = found.filter((p) => !only || p.includes(only))
+const filters = process.argv.slice(2).map((s) => s.replaceAll('\\', '/'))
+const matches = (file, filter) => relative(root, file).replaceAll('\\', '/').includes(filter)
+if (!found.length || filters.some((filter) => !filter.trim() || !found.some((file) => matches(file, filter)))) {
+  console.error('No checks found for one or more requested filters')
+  process.exit(2)
+}
+const run = found.filter((file) => !filters.length || filters.some((filter) => matches(file, filter)))
 let failed = 0
 for (const f of run) {
   const r = spawnSync(process.execPath, ['--conditions=browser', f], { cwd: root, encoding: 'utf8' })

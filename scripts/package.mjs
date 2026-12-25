@@ -6,7 +6,7 @@
 // installs over that app and keeps its storage. MOONFIN_FLAVOR=test keeps the side-by-side ids
 // (org.moonfin.solidtv, MnfnSolid1.Moonfin) and "SolidTV" in the title.
 //
-//   node scripts/package.mjs webos|tizen [--modern <dist>] [--legacy <dist>] [--unsigned]
+//   node scripts/package.mjs webos|tizen [--modern <dist> | --legacy-only] [--legacy <dist>] [--unsigned]
 //
 // The dists default to dist/<platform>-modern and dist/<platform>-legacy. Tizen signs with the
 // Tizen CLI profile TIZEN_SIGN_PROFILE, by default Moonfin. --unsigned zips the wgt without the
@@ -31,6 +31,10 @@ const args = process.argv.slice(2)
 const target = args[0]
 const option = (name, fallback) => (args.includes(name) ? args[args.indexOf(name) + 1] : fallback)
 const test = process.env.MOONFIN_FLAVOR === 'test'
+const legacyOnly = args.includes('--legacy-only')
+if (legacyOnly && (!test || target !== 'tizen' || args.includes('--modern') || process.env.MOONFIN_OTA_URL)) {
+  throw Error('--legacy-only requires Tizen test without modern or OTA')
+}
 if (!['', 'test', 'release'].includes(process.env.MOONFIN_FLAVOR || '')) throw new Error(`MOONFIN_FLAVOR is test or release, not ${process.env.MOONFIN_FLAVOR}`)
 if (target !== 'webos' && target !== 'tizen') {
   console.error('usage: [MOONFIN_FLAVOR=test] node scripts/package.mjs webos|tizen [--modern <dist>] [--legacy <dist>] [--unsigned]')
@@ -42,8 +46,9 @@ const meta = join(root, 'packaging', target)
 const out = join(root, 'out')
 const modern = resolve(root, option('--modern', `dist/${target}-modern`))
 const legacy = resolve(root, option('--legacy', `dist/${target}-legacy`))
-for (const dir of [modern, legacy]) if (!existsSync(join(dir, 'index.html'))) throw new Error(`no build in ${dir}`)
-const pages = [legacy, modern].map((d) => readFileSync(join(d, 'index.html'), 'utf8'))
+const dirs = legacyOnly ? [legacy] : [legacy, modern]
+for (const dir of dirs) if (!existsSync(join(dir, 'index.html'))) throw new Error(`no build in ${dir}`)
+const pages = dirs.map((d) => readFileSync(join(d, 'index.html'), 'utf8'))
 // Sideloaded releases update in place when the update env is set (scripts/ota/index.mjs).
 const ota = otaKey()
 
@@ -59,10 +64,10 @@ const stage = (headFirst) => {
   const dir = join(out, `${target}-${test ? 'test' : 'release'}`)
   rmSync(dir, { recursive: true, force: true })
   cpSync(legacy, dir, { recursive: true })
-  for (const name of readdirSync(join(modern, 'assets'))) {
+  for (const name of legacyOnly ? [] : readdirSync(join(modern, 'assets'))) {
     if (!existsSync(join(dir, 'assets', name))) cpSync(join(modern, 'assets', name), join(dir, 'assets', name))
   }
-  const html = combine(pages[0], pages[1], { headFirst, boot: ota ? OTA_BOOT : '' })
+  const html = combine(pages[0], pages[1], { headFirst, legacyOnly, boot: ota ? OTA_BOOT : '' })
   writeFileSync(join(dir, 'index.html'), html)
   return dir
 }
