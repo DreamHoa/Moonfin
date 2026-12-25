@@ -6,17 +6,7 @@
 
 ## 分支
 
-| 新分支 | 提交 | 基于 | 包含 | 复测通过后合入 |
-| --- | --- | --- | --- | --- |
-| `bu8000/playback-fixes` | `5927a4c2` | `upstream-playback` 的 `9f288a3a` | 问题 1 至 4 | `bu8000/upstream-playback` |
-| `bu8000/playback-speed-fixes` | `0da381b9` | `playback-speed` 的 `5bc1b0e7` | 问题 1 至 5，也就是上一个分支的全部修复加倍速 SRT | `bu8000/playback-speed` |
-
-**电视上只需要装 `bu8000/playback-speed-fixes` 这一个包。** 它包含全部 5 处修复。倍速代码不在 `upstream-playback` 里，所以分成两个分支，避免合并时把倍速带进去。
-
-`bu8000/playback-fixes` 还合入了 `playback-speed` 上已有的两次修复，因为问题 3 的改动依赖后一次：
-
-- **`8412dd2d`：** AVPlay 拒绝续播跳转时保住续播点，预读失败多重试一次，暂停中恢复后保持暂停。
-- **`ceb71b8c`：** AVPlay 先报错又误报播完时，只处理第一个结果。
+5 处修复都在 `cloud/playback-fixes`，从 `bu8000` 分出，验收通过后回到 `bu8000`。原来的 `bu8000/playback-fixes`（`5927a4c2`）和 `bu8000/playback-speed-fixes`（`0da381b9`）已并入这个分支，下文的云端测试结果来自这两个提交。
 
 ## 修了什么
 
@@ -50,7 +40,7 @@
 - **旧句停住：** 重新打开文件时取消了清除字幕的定时器，却没有清掉画面上的那句。现在一起清掉。
 - **没有新字幕：** 倍速文件在打开前就跳到目标位置，这样打开时 AVPlay 不再给内嵌字幕。现在 1.5 倍速时直接从 MKV 读 SRT，恢复 1 倍速后交还 AVPlay。
 
-AVPlay 的这个行为来自代码注释，与[倍速测试记录](https://github.com/DreamHoa/Moonfin/blob/bu8000/playback-speed/docs/bu8000-playback-speed.md)里的真机现象一致，仍需真机确认。
+AVPlay 的这个行为来自代码注释，与[倍速测试记录](bu8000-playback-speed.md)里的真机现象一致，仍需真机确认。
 
 ## 云端测试结果
 
@@ -71,9 +61,9 @@ AVPlay 的这个行为来自代码注释，与[倍速测试记录](https://githu
 
 ### 准备
 
-1. 取出 `bu8000/playback-speed-fixes`，确认提交是 `0da381b9`。
-2. 运行 `npm ci` 和 `npm run check`，应为 261 项通过。
-3. 设置 `MOONFIN_FLAVOR=test`，再运行 `npm run package:tizen -- --unsigned`。按本机已有流程签名并安装，只覆盖 `MnfnSolid1.Moonfin`。
+1. 切到 `cloud/playback-fixes`，先并入最新的 `bu8000`。
+2. 运行 `npm ci` 和 `npm run check`，全部通过。
+3. 用本机流程构建 M85 测试包，签名并安装，只覆盖 `MnfnSolid1.Moonfin`。
 4. 每次播放先确认显示 DirectPlay。影片、音轨和字幕由用户选择。
 
 ### 必测
@@ -99,10 +89,6 @@ AVPlay 的这个行为来自代码注释，与[倍速测试记录](https://githu
 
 ### 合并
 
-复测全部通过后：
-
-1. 把 `bu8000/playback-fixes` 合入 `bu8000/upstream-playback`。
-2. 把 `bu8000/playback-speed-fixes` 合入 `bu8000/playback-speed`。
-3. 更新本文和[播放问题记录](bu8000-playback-issues.md)开头的状态，写明真机结果。
+复测全部通过后，先更新本文和[播放问题记录](bu8000-playback-issues.md)开头的状态，写明真机结果。再让 `bu8000` 快进到这个分支，打 `tv-日期` tag，删除任务分支。规则见 [AGENTS.md](../AGENTS.md)。
 
 某一项没通过时先不要合并，记下编号、影片的字幕和音轨编码、请求模式和当时的时间点。
