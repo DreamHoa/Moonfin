@@ -1909,6 +1909,7 @@ export default function Player(props) {
   // A server that can't take text tracks out of the file, like Remux with a remote source, leaves AVPlay to draw them
   // from the file it's playing. Remember only a track AVPlay actually accepted.
   function drawFromFile(stream) {
+    if (readsTextAtSpeed(stream)) return false
     const direct = my.info.playMethod === playback.PlayMethod.DirectPlay
     const inFile = (x) => x.isTextBased && !x.isBurnIn && !x.isExternal && (direct || x.deliveryMethod !== 'External')
     if (!engine.usesAvplay() || my.info.playMethod === playback.PlayMethod.Transcode || !inFile(stream)) return false
@@ -1918,6 +1919,33 @@ export default function Player(props) {
     my.nativeSub = true
     serverLogger.playback("Subtitle: the server couldn't send the track, so AVPlay draws it from the file", { stream: describeSubtitleStream(stream) })
     return true
+  }
+  // The sped up file opens at its position, and AVPlay only gives the lines of a file it played from the start.
+  function readsTextAtSpeed(stream) {
+    return s.speed && !!stream.fileText
+  }
+  // Around a change of speed: the lines AVPlay drew are read out of the file at 1.5x, and go back to AVPlay after,
+  // so the TV isn't asked for two readers of the same address longer than it has to.
+  function moveTextForSpeed() {
+    const stream = ((my.info && my.info.subtitleStreams) || []).find((x) => x.index === my.subIndex)
+    if (!stream || !stream.fileText || stream.isAss) return
+    if (s.speed && my.nativeSub) {
+      const gen = ++my.cueGen
+      const current = () => !gone && !my.stopped && my.subIndex === stream.index && gen === my.cueGen
+      my.nativeSub = false
+      my.cues = null
+      s.cue = ''
+      engine.silenceNativeSubtitles()
+      readFromFile(stream, current).then((ok) => {
+        if (!ok && current()) toast($L('Subtitles could not be loaded'))
+      })
+    } else if (!s.speed && my.textSource) {
+      my.cueGen++
+      disposeTextSource()
+      my.cues = null
+      s.cue = ''
+      my.nativeSub = true
+    }
   }
   // Neither the server nor AVPlay has the track, so its lines come out of the MKV near the playhead. An ASS track
   // only gets here when libass can't draw it, as plain words.
@@ -2024,7 +2052,7 @@ export default function Player(props) {
         if (my.subIndex !== index) return
       }
       if (!stream) return
-      if (tizen && stream.isEmbeddedNative && engine.selectNativeSubtitle(stream, streams)) {
+      if (tizen && stream.isEmbeddedNative && !readsTextAtSpeed(stream) && engine.selectNativeSubtitle(stream, streams)) {
         my.nativeSub = true
         return
       }
@@ -2701,6 +2729,7 @@ export default function Player(props) {
     s.speed = !s.speed
     if (s.speed) my.relayFailed = false
     toast(s.speed ? '正在切换到 1.5× · 立体声' : '正在恢复 1×')
+    moveTextForSpeed()
     try {
       await reopenFile(at)
       if (current() && !my.stopped && s.speed && engine.playbackRate() === 1.5) toast('1.5× · 立体声')
