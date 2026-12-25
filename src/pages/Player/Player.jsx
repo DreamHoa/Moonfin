@@ -304,6 +304,10 @@ export default function Player(props) {
   const refs = {}
   let root
   let gone = false
+  function playbackGuard() {
+    const mine = my.startGen
+    return () => !gone && mine === my.startGen
+  }
 
   // Every timer is cleared when the player goes.
   const timers = new Set()
@@ -485,12 +489,14 @@ export default function Player(props) {
     // playback.js holds one session, so music playing behind has to report its stop first.
     stopAudio()
     const mine = ++my.startGen
+    const isCurrent = playbackGuard()
     my.audioAsk = null
     my.pinVersion = !!picks.pinVersion
     s.error = ''
     s.buffering = true
     s.loading = true
     my.stopped = false
+    my.handlingError = false
     my.startReported = false
     my.reReport = false
     my.burnIn = null
@@ -541,7 +547,7 @@ export default function Player(props) {
     try {
       const read = await apiOf(props.server).getItem(itemId)
       const item = props.server ? { ...read, ...props.server } : read
-      if (mine !== my.startGen || gone) return
+      if (!isCurrent()) return
       if (my.list.length > 1 && my.listPos < my.prerolls) item._preroll = true
       my.item = item
       s.preroll = isPreroll(item)
@@ -574,6 +580,7 @@ export default function Player(props) {
       }
       let opts = {
         item,
+        isCurrent,
         startPositionTicks: startTicks,
         maxBitrate: my.quality || st.maxBitrate || 0,
         enableDirectPlay: directAllowed,
@@ -592,13 +599,13 @@ export default function Player(props) {
       } catch (e) {
         // Plex can turn down a subtitle burned into the picture, and then the video starts without subtitles once
         // the viewer has seen why.
-        if (!e.refused || opts.subtitleStreamIndex === -1 || mine !== my.startGen || gone) throw e
+        if (!e.refused || opts.subtitleStreamIndex === -1 || !isCurrent()) throw e
         toast(e.reason)
         opts.subtitleStreamIndex = -1
         picks = { ...picks, subtitleStreamIndex: -1 }
         info = await playback.getPlaybackInfo(itemId, opts)
       }
-      if (mine !== my.startGen || gone) return
+      if (!isCurrent()) return
       // Silo can start another version than the one asked for (a lower quality picked in the player), whose stream
       // indexes are its own, so an audio or subtitle index from the other file gives way to the track Silo planned
       // on this one.
@@ -643,6 +650,7 @@ export default function Player(props) {
           opts.audioStreamIndex = autoAudio.index
           opts.mediaSourceId = opts.mediaSourceId || info.mediaSourceId
           info = await playback.getPlaybackInfo(itemId, opts)
+          if (!isCurrent()) return
           negotiated = true
         } catch (e) {
           if (playback.isEndedOnServer(e)) throw e
@@ -657,7 +665,7 @@ export default function Player(props) {
       // not native, as the audio menu does. Should that fail, or Silo still answer with the original file, the file plays
       // on the track it starts on.
       const undecodable = tizen && putOn && !(await playback.canPlayAudioStreamNatively(asServerAudioStream(putOn)))
-      if (mine !== my.startGen || gone) return
+      if (!isCurrent()) return
       if (undecodable) {
         // Kept in opts, so a later ask in this start (a burn-in subtitle, the prepare fallback) says so too.
         const notNative = { ...opts, audioStreamIndex: putOn.index, mediaSourceId: opts.mediaSourceId || info.mediaSourceId, audioNotNative: true }
@@ -671,7 +679,7 @@ export default function Player(props) {
           if (playback.isEndedOnServer(e)) throw e
           keepStartTrack = true
         }
-        if (mine !== my.startGen || gone) return
+        if (!isCurrent()) return
       }
       // The track the file starts on, which stays when the TV can't decode the one it was asked for and Silo couldn't send it.
       // Read from the answer, since Silo can have moved to another original file, whose indexes are its own.
@@ -696,7 +704,7 @@ export default function Player(props) {
         }
         if (baked) my.burnIn = choice.index
       }
-      if (mine !== my.startGen || gone) return
+      if (!isCurrent()) return
       my.info = info
       my.audioIndex = keepStartTrack && startsOn
         ? startsOn.index
@@ -782,7 +790,7 @@ export default function Player(props) {
       my.nativeSub = !!(tizen && choice && choice.isEmbeddedNative && info.playMethod !== PM.Transcode)
       if (choice && choice.isFileSrt && !my.nativeSub) {
         const probe = await probeFileSrt(choice, playback.fetchSubtitleData)
-        if (mine !== my.startGen || gone) return
+        if (!isCurrent()) return
         my.nativeSub = probe.native
         my.askedCues = probe.cues && { index: choice.index, cues: probe.cues, delivery: probe.delivery }
       }
@@ -790,8 +798,8 @@ export default function Player(props) {
       // missed.
       if (choice && my.burnIn == null && !my.nativeSub && choice.isAss && bitmapSubs.canDrawAss() && st.waitForAssSubtitles) {
         await selectSubtitle(choice.index, true)
-        await bitmapSubs.ready(ASS_READY_WAIT, () => mine === my.startGen && !gone)
-        if (mine !== my.startGen || gone) return
+        await bitmapSubs.ready(ASS_READY_WAIT, isCurrent)
+        if (!isCurrent()) return
         my.subEarly = choice.index
       }
       // A channel's wait for its first frame starts with the stream.
@@ -801,7 +809,7 @@ export default function Player(props) {
       } catch (e) {
         // AVPlay refusing a stream at prepare rejects here and never reaches onerror, so the transcode
         // fallback runs from here.
-        if (gone || mine !== my.startGen || s.isLive || s.preroll || info.playMethod === PM.Transcode) throw e
+        if (!isCurrent() || s.isLive || s.preroll || info.playMethod === PM.Transcode) throw e
         serverLogger.playback('Playback: direct stream rejected at prepare, falling back to transcode', { playMethod: info.playMethod, error: String((e && e.message) || e) })
         my.triedTranscode = true
         engine.release()
@@ -815,7 +823,7 @@ export default function Player(props) {
           enableTranscoding: true,
           forceDirectPlay: false,
         })
-        if (gone || mine !== my.startGen) return
+        if (!isCurrent()) return
         if (!fallback || !fallback.url) throw e
         info = fallback
         my.info = info
@@ -830,7 +838,7 @@ export default function Player(props) {
         s.hdr = my.isHdr
         await openInfo(info, startTicks / TICKS, {})
       }
-      if (gone || mine !== my.startGen) return
+      if (!isCurrent()) return
       // The stream is set, so the loading screen gives way to the video and the buffering animation.
       s.loading = false
       if (props.slideshow && props.slideshow.muted) engine.setMuted(true)
@@ -844,7 +852,7 @@ export default function Player(props) {
         loadLiveProgram(item)
       }
     } catch (e) {
-      if (mine !== my.startGen || gone) return
+      if (!isCurrent()) return
       // Silo's admin ended this title's session: the player closes with its own message, not an error.
       if (playback.isEndedOnServer(e)) return
       console.error('[player] start failed', e)
@@ -879,6 +887,12 @@ export default function Player(props) {
       audio: my.audioIndex != null && direct ? { streamIndex: my.audioIndex, audioStreams: info.audioStreams || [], afterReload: true } : null,
       nativeSub: sub ? { stream: sub, streams } : null,
     }
+  }
+  // Changing how the same file is read keeps the Emby session and the viewer's
+  // current tracks. In particular, no new server plan can reset a drawn subtitle.
+  function reopenFile(at, slowRetry = false) {
+    s.buffering = true
+    return openInfo(my.info, at, { ...keptTracks(my.info), pausedReload: engine.isPaused() }, slowRetry)
   }
   // The top bar's titles and logo for a channel, an episode or anything else.
   function headFor(item) {
@@ -960,8 +974,10 @@ export default function Player(props) {
     playback.reportStart(ticks)
     startReporting()
   }
-  // Every reload of the same item gets a new PlaySessionId, so a new start report.
+  // A fresh server plan gets a new PlaySessionId, so it needs a new start report.
   async function restart(info, at, tracks) {
+    if (gone || my.stopped) return
+    const mine = my.startGen
     // Silo can move to another version of the title, whose stream indexes are its own, so the player takes the
     // audio and subtitle the server planned on that file instead of indexes from the last one.
     const was = my.info && my.info.mediaSourceId
@@ -1001,7 +1017,7 @@ export default function Player(props) {
     s.hdr = my.isHdr
     s.buffering = true
     await openInfo(info, at, tracks || keptTracks(info))
-    if (gone) return
+    if (gone || mine !== my.startGen) return
     // The new file's subtitle loads alongside, so the start report doesn't wait for it. A subtitle picked while
     // the new stream opened wins over the planned one.
     if (movedSub != null && my.subIndex === movedSub) selectSubtitle(movedSub, true).catch((e) => console.error('[player] subtitle after version change', e))
@@ -1014,13 +1030,19 @@ export default function Player(props) {
     const silo = !!(my.info && my.info.mediaSource && my.info.mediaSource.SiloDelivery)
     return silo && my.subIndex >= 0 ? my.subIndex : undefined
   }
-  // The same item opened again where it is, as it was, and held there when `paused`. Resolves false when it
-  // couldn't, and null when something else took over meanwhile.
-  async function reloadHere(paused = false) {
-    const mine = my.startGen
+  // The same item opened again where it is, as it was, and held there when `paused`, unless the viewer resumed
+  // meanwhile. Resolves false when it couldn't, and null when something else took over.
+  async function reloadHere(paused = false, dropRelay = false) {
+    const isCurrent = playbackGuard()
     const at = my.pos
     try {
+      if (dropRelay) {
+        my.relayFailed = true
+        await reopenFile(at)
+        return true
+      }
       const info = await playback.getPlaybackInfo(s.itemId, {
+        isCurrent,
         startPositionTicks: Math.floor(at * TICKS),
         maxBitrate: my.quality || settings.get('maxBitrate') || 0,
         mediaSourceId: my.info && my.info.mediaSourceId,
@@ -1030,12 +1052,12 @@ export default function Player(props) {
         item: my.item,
         stereoUpmixEnabled: settings.get('stereoUpmixEnabled'),
       })
-      if (mine !== my.startGen || gone) return null
+      if (!isCurrent()) return null
       if (!info || !info.url) return false
-      await restart(info, at, paused ? { ...keptTracks(info), pausedReload: true } : undefined)
+      await restart(info, at, paused && engine.isPaused() ? { ...keptTracks(info), pausedReload: true } : undefined)
       return true
     } catch (e) {
-      if (playback.isEndedOnServer(e)) return null
+      if (!isCurrent() || playback.isEndedOnServer(e)) return null
       return false
     }
   }
@@ -1143,6 +1165,12 @@ export default function Player(props) {
     selectSubtitle(choice.index, true)
   }
 
+  function syncSubtitles(t) {
+    updateCue(t)
+    if (my.secEvents) updateSecondaryCue(t)
+    if (s.panel === 'secOffset' || s.panel === 'subOffset') updateOffsetTimeline()
+    bitmapSubs.tick(t - my.subDelay)
+  }
   function onTime(t) {
     my.pos = t
     // The display only moves when a shown second changes, so a hidden OSD costs nothing.
@@ -1151,11 +1179,8 @@ export default function Player(props) {
       if (s.osd) updateBuffered()
       if (s.osd && my.tp && refs.controls) refs.controls.warmAt(t * 1000)
     }
-    updateCue(t)
+    syncSubtitles(t)
     if (my.rewindSub) checkRewindSub(t)
-    if (my.secEvents) updateSecondaryCue(t)
-    if (s.panel === 'secOffset' || s.panel === 'subOffset') updateOffsetTimeline()
-    bitmapSubs.tick(t - my.subDelay)
     if (s.isLive) updateLiveWindow(t)
     // A trailer with the Skip button runs no segment prompts of its own.
     if (cinemaActive()) updateCinema(t)
@@ -2865,6 +2890,8 @@ export default function Player(props) {
   async function stopSession(finished) {
     if (my.stopped) return
     my.stopped = true
+    // Invalidate pending opens before waiting for the engine and stop report.
+    my.startGen++
     my.reconnect.end()
     playback.stopProgressReporting()
     // The last position heard, since the element reads 0 before a resume lands and after it's let go.
@@ -2975,20 +3002,22 @@ export default function Player(props) {
   // it says so.
   async function onError(e) {
     if (gone || my.stopped || my.handlingError) return
+    const isCurrent = playbackGuard()
     my.handlingError = true
     try {
-      await handleError(e || {})
+      await handleError(e || {}, isCurrent)
     } finally {
-      my.handlingError = false
+      if (isCurrent()) my.handlingError = false
     }
   }
-  async function handleError(err) {
+  async function handleError(err, isCurrent) {
     const tizen = engine.usesAvplay()
     const PM = playback.PlayMethod
     const info = my.info || {}
     const session = playback.getCurrentSession()
     const source = (session && session.mediaSource) || info.mediaSource
     const hlsSupported = !tizen && info.playMethod === PM.Transcode ? (await import('hls.js')).default.isSupported() : false
+    if (!isCurrent()) return
     const step = errorStep({
       tizen,
       paused: s.paused,
@@ -3035,41 +3064,46 @@ export default function Player(props) {
     if (!tizen) notePlaybackError(err, source, info.playMethod)
     try {
       if (step.step === 'reopen') {
-        if (step.dropRelay) my.relayFailed = true
-        else my.reopened = true
-        if ((await reloadHere()) !== false) return
+        if (!step.dropRelay) my.reopened = true
+        // A paused AVPlay stream can lose its source too, and recovering it isn't a reason to play.
+        if ((await reloadHere(tizen && s.paused, step.dropRelay)) !== false || !isCurrent()) return
       }
       if (step.step === 'reopen' || step.step === 'transcode') {
-        if (await fallbackStream(tizen, false)) return
+        if (await fallbackStream(tizen, false, isCurrent)) return
       } else if (step.step === 'h264') {
         if (!step.tier2) my.hlsRetries++
-        if (await fallbackStream(false, true)) return
+        if (await fallbackStream(false, true, isCurrent)) return
       }
     } catch (fallbackErr) {
-      if (playback.isEndedOnServer(fallbackErr)) return
+      if (!isCurrent() || playback.isEndedOnServer(fallbackErr)) return
       console.error('[player] fallback failed', fallbackErr)
       serverLogger.error(serverLogger.LOG_CATEGORIES.PLAYBACK, 'Playback: fallback failed', { step: step.step, error: String((fallbackErr && fallbackErr.message) || fallbackErr) })
-      if (!gone) showError(step.message)
+      showError(step.message)
       return
     }
-    if (!gone) showError(step.plain || step.message)
+    if (isCurrent()) showError(step.plain || step.message)
   }
   // The stream again through the server's transcode, keeping the position, the audio track and a burned-in
   // subtitle. Tizen refuses the direct routes for the rest of the item. h264 asks for H.264 and AAC, which
   // the next open plays through hls.js. Resolves true once it plays from there.
-  async function fallbackStream(directRefused, h264) {
+  async function fallbackStream(directRefused, h264, isCurrent) {
     if (!h264) my.triedTranscode = true
     const at = my.pos
     const st = settings.all()
     // The failed transcode's job ends on the server before the next one starts.
-    if (h264) await playback.reportStop(Math.floor(at * TICKS))
-    else playback.stopProgressReporting()
+    let deviceProfile
+    if (h264) {
+      await playback.reportStop(Math.floor(at * TICKS))
+      deviceProfile = await getH264FallbackProfile()
+      if (!isCurrent()) return true
+    } else playback.stopProgressReporting()
     const info = await playback.getPlaybackInfo(s.itemId, {
+      isCurrent,
       startPositionTicks: Math.floor(at * TICKS),
       maxBitrate: my.quality || st.maxBitrate || 0,
       ...(directRefused ? { directRefused: true } : { enableDirectPlay: false, enableDirectStream: false, directPlayFailed: true }),
       enableTranscoding: true,
-      ...(h264 ? { deviceProfile: await getH264FallbackProfile() } : null),
+      deviceProfile,
       mediaSourceId: my.info && my.info.mediaSourceId,
       pinVersion: my.pinVersion,
       audioStreamIndex: my.audioIndex != null ? my.audioIndex : undefined,
@@ -3078,7 +3112,8 @@ export default function Player(props) {
       isLiveTV: s.isLive,
       stereoUpmixEnabled: st.stereoUpmixEnabled,
     })
-    if (gone || !info || !info.url) return false
+    if (!isCurrent()) return true
+    if (!info || !info.url) return false
     if (h264) my.forceHlsJs = true
     // A transcode carries no embedded tracks, so a native subtitle is drawn here from now on.
     if (my.nativeSub) {
@@ -3086,9 +3121,9 @@ export default function Player(props) {
       my.nativeSub = false
       if (stream) nativeFallback(stream)
     }
-    await restart(info, at, {})
+    await restart(info, at, engine.usesAvplay() && s.paused && engine.isPaused() ? { pausedReload: true } : {})
     // The server's stream gets its own wait for a first frame.
-    if (s.isLive) my.recovery.tuned()
+    if (isCurrent() && s.isLive) my.recovery.tuned()
     return true
   }
   function showError(message) {
@@ -3194,7 +3229,7 @@ export default function Player(props) {
     try {
       if (await engine.seekInRelay(at)) return
       if (gone || my.stopped || mine !== my.startGen) return
-      await openInfo(my.info, at, { ...keptTracks(my.info), pausedReload: engine.isPaused() })
+      await reopenFile(at)
     } catch {
       if (!gone && mine === my.startGen) onError({ kind: 'avplay', message: 'Direct seek failed' })
     } finally {
@@ -3291,10 +3326,11 @@ export default function Player(props) {
       reloadWithAudio(index, true)
     }),
     // A stream opened held, for the group or after a paused Silo seek, is up and waiting on its first frame.
-    engine.on('held', () => {
+    engine.on('held', (frame) => {
       s.loading = false
       s.buffering = false
       s.paused = true
+      if (frame != null) syncSubtitles(frame)
     }),
     // An admin ended this item's Silo session: playback stops, the player closes, and the screen behind says why.
     playback.onEndedOnServer(async (endedId, reason) => {
@@ -3325,9 +3361,8 @@ export default function Player(props) {
           my.held || s.scrubPos >= 0 || s.seekTarget >= 0 || (s.dur > 0 && at > s.dur - 30)) return
       const mine = my.startGen
       my.slowReopened = true
-      s.buffering = true
       try {
-        await openInfo(my.info, at, keptTracks(my.info), true)
+        await reopenFile(at, true)
       } catch {
         if (mine === my.startGen && !gone && !my.stopped) onError({ kind: 'avplay', message: 'Direct play reopen failed' })
       }

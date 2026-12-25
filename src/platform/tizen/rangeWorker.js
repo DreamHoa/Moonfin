@@ -30,13 +30,16 @@ function fail() {
   shutdown()
 }
 
+// A dropped connection rejects at once, so give it a moment before each new try.
+const retryDelays = [500, 1000]
+
 // Keep each slot's credentials mode when refilling out of order. On BU8000
 // the middle slot can then use a separate HTTP/2 connection in split mode.
 async function download(job, lane, part, start, end) {
   // The pump may already have sent part of this range. Only retry bytes
   // that have never entered the queue, keeping the slot and its order.
   let next = start
-  for (let attempt = 0; attempt < 2 && active === job; attempt++) {
+  for (let attempt = 0; active === job; attempt++) {
     const controller = new AbortController()
     job.controllers.add(controller)
     const timeout = setTimeout(() => controller.abort(), 20000)
@@ -59,17 +62,21 @@ async function download(job, lane, part, start, end) {
         next += value.length
       }
       if (next !== end + 1) throw Error('short')
-      part.complete = true
-      job.busy[lane] = false
-      return
     } catch {
       controller.abort()
       if (active !== job) return
-      if (attempt || next > end) return fail()
+      // A connection lost after its last byte has still delivered the range.
+      if (next <= end && attempt >= retryDelays.length) return fail()
     } finally {
       clearTimeout(timeout)
       job.controllers.delete(controller)
     }
+    if (next > end) {
+      part.complete = true
+      job.busy[lane] = false
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, retryDelays[attempt]))
   }
 }
 
