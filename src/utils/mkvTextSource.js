@@ -112,10 +112,22 @@ export const createInBandTextSource = ({streamUrl, subtitleOrdinal, language, ge
 	const loaded = new Set();
 	const clusterDataOffsets = new Map();
 	const decoder = new TextDecoder('utf-8');
+	let fileSize = null;
 
 	const requestRange = async (start, end, signal) => {
+		if (fileSize !== null) {
+			if (start >= fileSize) throw Object.assign(new Error('range outside file'), {status: 416});
+			end = Math.min(end, fileSize - 1);
+		}
 		const response = await fetch(streamUrl, {headers: {Range: `bytes=${start}-${end}`}, signal, ...(gentle ? {cache: 'no-store'} : null)});
-		if (response.status === 206) return new Uint8Array(await response.arrayBuffer());
+		if (response.status === 206) {
+			// Content-Length describes the slice. Only Content-Range gives the whole file's size.
+			if (fileSize === null) {
+				const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers?.get?.('Content-Range') || '');
+				if (range && +range[1] === start && +range[2] >= start && +range[2] < +range[3] && Number.isSafeInteger(+range[3])) fileSize = +range[3];
+			}
+			return new Uint8Array(await response.arrayBuffer());
+		}
 		if (response.body) response.body.cancel().catch(() => {});
 		// A 200 here is the whole file, which would also make every offset wrong.
 		throw Object.assign(new Error(`range request not honored: ${response.status}`), {status: response.status});
@@ -154,7 +166,10 @@ export const createInBandTextSource = ({streamUrl, subtitleOrdinal, language, ge
 
 	const readCues = async () => {
 		const start = header.segmentDataOffset + header.cuesOffset;
-		let bytes = await fetchRange(start, start + HEAD_BYTES - 1);
+		// A 206 that overshoots EOF can fail on the TV while reading its body. If CORS hides
+		// the size, read just the Cues ID and size (4 + up to 8 bytes), then its exact payload.
+		const probe = fileSize === null ? 12 : HEAD_BYTES;
+		let bytes = await fetchRange(start, start + probe - 1);
 		const cuesHeader = readElementHeader(bytes, 0);
 		if (!cuesHeader || cuesHeader.id !== ID.Cues) return [];
 		if (cuesHeader.size > MAX_CUES_BYTES) throw new Error(`cue index too large: ${cuesHeader.size}`);
