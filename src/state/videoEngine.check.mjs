@@ -361,6 +361,69 @@ globalThis.__platform = 'tizen'
   await engine.stop()
 }
 
+// Home can pause AVPlay before visibilitychange. It must not turn that into a viewer pause.
+{
+  const av = makeAvplay({ tracks: [{ type: 'TEXT', index: 3 }] })
+  globalThis.webapis = { avplay: av }
+  const stream = { index: 3, isEmbeddedNative: true, isTextBased: true }
+  const opts = {
+    url: 'http://s/v.mkv', serverType: 'emby', playMethod: 'DirectPlay',
+    mediaSource: { Container: 'mkv', MediaStreams: [{ Type: 'Video' }] },
+    nativeSub: { stream, streams: [stream] },
+  }
+  const start = async () => {
+    await engine.open(opts)
+    av.listener.oncurrentplaytime(627000)
+    av.listener.oncurrentplaytime(628000)
+  }
+  await start()
+  av.setState('PAUSED')
+  av.calls.length = 0
+  const home = engine.suspend()
+  assert.equal(home.wasPlaying, true, 'a system pause should resume')
+  assert.equal(home.resumeDirect, true)
+  assert.equal(home.positionMs, 628000)
+  assert.ok(!av.calls.some(([kind]) => kind === 'pause'))
+  av.restoreAsync = (url, ms, prepare, ok) => { av.setState('READY'); ok() }
+  assert.equal(await engine.restore(home), true)
+  assert.equal(av.getState(), 'PLAYING')
+  assert.equal(engine.isPaused(), false)
+  assert.ok(av.calls.some(([kind, type]) => kind === 'select' && type === 'TEXT'))
+  assert.ok(!av.calls.some(([kind]) => kind === 'open'))
+
+  engine.pause()
+  const paused = engine.suspend()
+  assert.equal(paused.wasPlaying, false, 'a viewer pause should stay paused')
+  assert.equal(paused.resumeDirect, false)
+  await start()
+  const failed = engine.suspend()
+  av.restoreAsync = (url, ms, prepare, ok, fail) => fail()
+  assert.equal(await engine.restore(failed), false, 'let the page reopen when restore fails')
+  await start()
+  const rejected = engine.suspend()
+  av.restoreAsync = (url, ms, prepare, ok) => { av.setState('READY'); ok() }
+  const play = av.play
+  av.play = () => { throw Error('decoder lost') }
+  assert.equal(await engine.restore(rejected), false)
+  assert.equal(engine.isPaused(), true, 'do not report playback on a rejected play')
+  av.play = play
+  await start()
+  av.setState('IDLE')
+  const lost = engine.suspend()
+  assert.equal(lost.released, true)
+  assert.equal(lost.wasPlaying, true)
+  assert.equal(lost.suspended, false)
+  await start()
+  let finish
+  av.restoreAsync = (url, ms, prepare, ok) => { finish = ok }
+  const restoring = engine.restore(engine.suspend())
+  await engine.stop()
+  finish()
+  assert.equal(await restoring, null, 'a late restore belongs to the retired stream')
+  assert.equal(av.getState(), 'NONE')
+  events.length = 0
+}
+
 // Tizen: a 4K HLS transcode on Tizen 4, resumed.
 {
   globalThis.__tizenVersion = 4

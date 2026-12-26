@@ -83,6 +83,7 @@ let avDuration = 0
 let ended = false
 // Each open counts up, so a listener or timer left from the last stream does nothing.
 let gen = 0
+let suspension = 0
 // The open stream: where it starts in the title, whether its seeks go back to Silo, the title's length.
 let line = { offset: 0, viaServer: false, runTime: 0, isLive: false, url: '' }
 let moved = false
@@ -1422,27 +1423,54 @@ export const showHostSubtitle = (index) => mode === 'video' && !!video && hostSu
 export const suspend = () => {
   if (mode !== 'avplay' || !tz) return null
   recording?.event('suspend')
-  const wasPlaying = tz.avplayGetState() === 'PLAYING'
+  suspension++
+  const state = tz.avplayGetState()
+  // The firmware can pause first. Only a pause requested here should survive Home.
+  const active = avReady && moved && !ended && !lastError
+  const released = active && (state === 'IDLE' || state === 'NONE')
+  const wasPlaying = state === 'PLAYING' || (active && !avPaused && (state === 'PAUSED' || released))
   if (wasPlaying) {
-    tz.avplayPause()
+    if (state === 'PLAYING') tz.avplayPause()
     avPaused = true
     paused()
   }
   const positionMs = avStreamMs(avTime * 1000)
   const speed = line.rate > 1
+  // Only the original Emby file is still usable after a stop. A local relay is torn down
+  // below and a transcode or live stream needs another server plan.
+  const resumeDirect = !!(wasPlaying && nativeCues && !relay && !speed && !line.isLive &&
+    lastOpts?.serverType === 'emby' && lastOpts.playMethod === 'DirectPlay' &&
+    !lastOpts.mediaSource?.LiveStreamId && /^mkv$/i.test(lastOpts.mediaSource?.Container))
   const suspended = avReady && !!line.url && tz.avplaySuspend()
   if (suspended) {
     closeRelay()
     line.rangeSeek = null
   }
-  return { url: line.url, positionMs, wasPlaying, suspended, ...(speed ? { speed } : {}) }
+  return { url: line.url, positionMs, wasPlaying, suspended, released, resumeDirect, ...(speed ? { speed } : {}) }
 }
 
 export const restore = async (s) => {
   if (mode !== 'avplay' || !tz || !s || !s.suspended || s.speed) return false
+  const mine = gen
+  const background = suspension
   const ok = await tz.avplayRestore(s.url, s.positionMs)
-  if (ok && s.wasPlaying) play()
-  return ok
+  if (mine !== gen || background !== suspension || mode !== 'avplay' || document.hidden) return null
+  if (!ok) return false
+  if (s.wasPlaying) {
+    // A successful restore callback doesn't guarantee a playable decoder or a surviving TEXT track.
+    try {
+      if (tz.avplayGetState() !== 'PLAYING') tz.avplayPlay()
+      if (tz.avplayGetState() !== 'PLAYING') return false
+      if (nativeSub && !applyNativeSubtitle(nativeSub.stream, nativeSub.streams)) return false
+    } catch {
+      return false
+    }
+    recording?.event('resume')
+    pausedError = null
+    avPaused = false
+    playing()
+  }
+  return true
 }
 
 // The system's own transport controls, which on Fire TV is how Alexa and the shell's media keys
