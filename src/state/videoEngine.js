@@ -709,12 +709,13 @@ const openAvplay = async (o) => {
       if (rejectRelay) rejectRelay(new Error('Local read failed'))
       else avError('PLAYER_ERROR_CONNECTION_FAILED')
     }
-    // Whether the TV keeps up: tenths of real time, and packets that found no room. The log is
+    // Tenths of real time and packets lost to decode or capacity errors. The log is
     // short, so only the first figure and clearly worse ones go in.
     let slowest = Infinity, missed = 0
     const heard = ({ timesRealtime, lost }) => {
       if (!avActive(mine)) return
-      if (timesRealtime < slowest * 0.8) recording?.event('speedRealtime', (slowest = timesRealtime) * 10)
+      if (Number.isFinite(timesRealtime) && timesRealtime < slowest * 0.8)
+        recording?.event('speedRealtime', (slowest = timesRealtime) * 10)
       if (lost > missed) recording?.event('speedLost', (missed = lost))
     }
     const local = await import('../platform/tizen/rangeRelay.js')

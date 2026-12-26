@@ -120,13 +120,30 @@ for (const [ordinal, codec, name] of [[0,'ac3','A_AC3'],[1,'eac3','A_EAC3']]) {
 }
 
 const plan = speedPlan(index.head.slice(), { ordinal: 0, count: 2, codec: 'ac3', rate: 1.5 }, index.cues)
-// One unreadable frame must not end playback.
-{
-  const bad = source.slice()
-  blocks(bad, 1e6).filter(b => b[0] === 2)[60][2].fill(0)
-  const { out, report } = run(plan, bad)
-  assert.equal(report.lost, 0)
-  assert.equal(sound(out, 2).length, sound(run(plan, source).out, 2).length)
+// One unreadable frame keeps its time but cannot disappear from diagnostics.
+// A run of broken frames must stop the relay before it serves silent playback.
+for (const rate of [1.25, 1.5, 2]) for (const ordinal of [0, 1]) {
+  const codec = ordinal ? 'eac3' : 'ac3'
+  const p = speedPlan(index.head.slice(), { ordinal, count: 2, codec, rate }, index.cues)
+  const bad = source.slice(), frames = blocks(bad, 1e6).filter(b => b[0] === p.selected)
+  frames[10][2].fill(0)
+  const { out, report } = run(p, bad)
+  assert.equal(report.lost, 1)
+  assert.equal(sound(out, p.selected).length, sound(run(p, source).out, p.selected).length)
+  const sent = []
+  const c = speedCodec(core, p.eac3, x => sent.push(x), rate)
+  try {
+    const ok = frames[0][2], damaged = frames[10][2]
+    c.open(ok, false, 0)
+    c.write(ok)
+    c.write(damaged)
+    assert.equal(sent.at(-1).lost, 1)
+    c.write(ok)
+    c.write(damaged)
+    c.write(damaged)
+    assert.throws(() => c.write(damaged), /consecutive/)
+    assert.equal(sent.at(-1).lost, 4)
+  } finally { c.close() }
 }
 // A hole in the track: sound resumes on time, and nothing stale is played after it.
 {

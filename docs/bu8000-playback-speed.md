@@ -67,7 +67,7 @@
 
 ## 初版实现与版本（653C5D5D）
 
-电视本地通过三路预读读取 MKV。[文件头改写](../src/platform/tizen/speedPlan.js)把时间刻度改为 666667 纳秒，调整视频帧默认时长，保留原压缩视频。Worker 对选中的音轨先解码并混成立体声，再通过波形相似重叠相加做[保调变速](../src/platform/tizen/speedAudio.js)。每 1536 个输入采样生成 1024 个输出采样，编码为 48 kHz、128 kbps 的 AAC-LC。[数据流改写](../src/platform/tizen/speedStream.js)用 EBML Void 填充空位，文件长度和 Cluster 位置不变。AVPlay 以正常速度播放缩短后的文件。[引擎](../src/state/videoEngine.js)将播放位置换算回原片秒数，供进度、应用字幕和续播使用。
+电视本地通过三路预读读取 MKV。[文件头改写](../src/platform/tizen/speedPlan.js)把时间刻度改为 666667 纳秒，调整视频帧默认时长，保留原压缩视频。Worker 对选中的音轨先解码并混成立体声，再通过波形相似重叠相加做[旧版保调变速](https://github.com/DreamHoa/Moonfin/blob/1d4c1e4bdca34a1d903a031c252227bd59b5a9f4/src/platform/tizen/speedAudio.js)。每 1536 个输入采样生成 1024 个输出采样，编码为 48 kHz、128 kbps 的 AAC-LC。[数据流改写](../src/platform/tizen/speedStream.js)用 EBML Void 填充空位，文件长度和 Cluster 位置不变。AVPlay 以正常速度播放缩短后的文件。[引擎](../src/state/videoEngine.js)将播放位置换算回原片秒数，供进度、应用字幕和续播使用。
 
 | 阶段 | 核对结果 |
 | --- | --- |

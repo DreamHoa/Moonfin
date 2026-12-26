@@ -6,7 +6,7 @@ function speedCodec(core, eac3, report, speed) {
   if (![1.25, 1.5, 2].includes(speed)) throw Error('rate')
   const ready = []
   const stats = { sourceMs: 0, workMs: 0, slowestMs: 0, bitrate: 0, lost: 0 }
-  let input = 0, sent = 0
+  let input = 0, sent = 0, consecutive = 0
 
   // Every new packet has to fit the place of an old one, and lasts 32 ms like it.
   function rate(room, channels) {
@@ -34,6 +34,12 @@ function speedCodec(core, eac3, report, speed) {
       // Above 1 the TV keeps up with playback.
       timesRealtime: Math.round(stats.sourceMs/speed/Math.max(1,stats.workMs)*10)/10 })
   }
+  // A failed relay posts its failure before close(). Report lost audio now,
+  // even during the first three seconds, without rating a short index probe.
+  function lost() {
+    stats.lost++
+    if (report) report({ lost: stats.lost })
+  }
   return {
     // A Dolby frame plays for 32 ms. The MKV grid is in source time.
     period: 32 * speed,
@@ -59,10 +65,16 @@ function speedCodec(core, eac3, report, speed) {
       const from = performance.now()
       core.HEAPU8.set(packet,input)
       let n = core._sc_write(input,packet.length)
-      if (n < 0 && stats.sourceMs) {
+      if (n < 0) {
+        lost()
+        if (!stats.sourceMs) throw Error('decode '+n)
+        // Preserve timing for isolated damage. At 48 kHz three consecutive
+        // failures mean 96 ms of missing source audio. Let the player reopen
+        // the original instead of encoding silence for the rest of the film.
+        if (++consecutive >= 3) throw Error('consecutive audio decode failures')
         core._sc_silence(1536)
         n = 1536
-      }
+      } else consecutive = 0
       // Shorter packets could never hold a new frame.
       if (n < 1536) throw Error('decode '+n)
       drain(false)
@@ -83,7 +95,7 @@ function speedCodec(core, eac3, report, speed) {
       if (!ready.length && final && input) drain(true)
       return ready.shift()
     },
-    lost() { stats.lost++ },
+    lost,
     close() {
       tell(true)
       if (input) { core._sc_close(); core._free(input) }
