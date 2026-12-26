@@ -16,6 +16,7 @@ const stubs = {
       const r = { id: ++globalThis.made, onError }
       globalThis.last = r
       calls.push(['draw', r.id, url, fonts.length, script])
+      globalThis.duringInit?.()
       return r
     }`,
   libpgs: 'export class PgsRenderer {}',
@@ -123,14 +124,60 @@ assert.deepEqual([calls[0][0], errors.length], ['more', 0])
 // The server's script is held to the same, by its words and not its style names.
 const server = (style, text) => 'good\nDialogue: 0,0:00:01.00,0:00:02.00,' + style + ',,0,0,0,,' + text
 globalThis.fontUrls = []
-globalThis.script = async () => server('Default', '\u597d')
-assert.equal(await start(), false)
-globalThis.script = async () => server('\u9ed1\u4f53', 'Yes')
-assert.equal(await start(), true)
+let fontReads = 0, closed = 0
+globalThis.textSource = (options) => {
+  assert.equal(options.fontsOnly, true)
+  fontReads++
+  return { ...chinese(options), dispose() { closed++ } }
+}
+for (const script of [server('黑体', 'Yes'), server('Default', '{\\fn黑体}Yes, sir')]) {
+  globalThis.script = async () => script
+  assert.equal(await start(), true, 'a Chinese font name is not dialogue')
+  assert.deepEqual(calls.at(-1), ['draw', made, 's.ass', 0, script])
+}
+assert.equal(fontReads, 0)
+const chineseScript = server('Default', '{\\fnArial}Yes, 好')
+globalThis.script = async () => chineseScript
+assert.equal(await start(), true, 'use the MKV fonts with the complete server script')
+assert.deepEqual(calls.at(-1), ['draw', made, 's.ass', 1, chineseScript])
+assert.deepEqual([fontReads, closed], [1, 1])
+last.onError('unusable font')
+assert.deepEqual(errors.splice(0), ['unusable font'], 'no second attempt with the same attachments')
+bytes = []
+assert.equal(await start(), false, 'no font in either place')
+assert.deepEqual([fontReads, closed], [2, 2])
 globalThis.fontUrls = ['f']
-globalThis.script = async () => server('Default', '\u597d')
 assert.equal(await start(), true)
+assert.equal(fontReads, 2, 'server fonts avoid an extra MKV read')
+// Stop while waiting for attachments. The old track must not start a renderer.
+const reading = Promise.withResolvers(), fonts = Promise.withResolvers()
+globalThis.fontUrls = []
+globalThis.textSource = (options) => ({
+  ...chinese(options), readFonts() { reading.resolve(); return fonts.promise }, dispose() { closed++ },
+})
+const previous = made
+const waiting = start()
+await reading.promise
+stop()
+fonts.resolve([{ bytes: new Uint8Array(3) }])
+assert.equal(await waiting, false)
+assert.deepEqual([made, closed], [previous, 3])
+globalThis.textSource = () => ({ ready: Promise.resolve(false), dispose() { closed++ } })
+assert.equal(await start(), false, 'unreadable MKV falls back to plain text')
+assert.deepEqual([made, closed], [previous, 4])
+// There may not be another batch to trigger a refresh after the renderer starts.
 globalThis.script = async () => null
+globalThis.textSource = chinese
+globalThis.duringInit = () => {
+  feed([{ Text: 'First' }])
+  feed([{ Text: 'Second' }])
+}
+calls.length = 0
+assert.equal(await start(), true)
+delete globalThis.duringInit
+assert.deepEqual(calls.splice(0), [['draw', made, null, 0, 'file0'], ['more', made, 'file2']])
+feed([{ Text: 'Third' }])
+assert.deepEqual(calls.splice(0), [['more', made, 'file3']])
 // Left while the file is being read.
 const slow = Promise.withResolvers()
 globalThis.textSource = () => ({ ready: slow.promise, isAss: true, readFonts: async () => [], script: () => '', dispose() { calls.push('closed') } })

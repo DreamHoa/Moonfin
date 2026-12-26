@@ -1,8 +1,9 @@
 // Classic worker. Turns the packets of one 48 kHz Dolby track into packets of the same
-// codec at 1.5x: AC-3 stays AC-3, E-AC-3 stays E-AC-3, with the source's channels, bitrate
+// codec at the selected speed: AC-3 stays AC-3, E-AC-3 stays E-AC-3, with the supported channels, bounded bitrate
 // and loudness words. eac3 is the track's codec. open() reads the first packet, write() takes one packet and returns
 // the source milliseconds in it, read() hands back finished packets in order.
-function speedCodec(core, eac3, report) {
+function speedCodec(core, eac3, report, speed) {
+  if (![1.25, 1.5, 2].includes(speed)) throw Error('rate')
   const ready = []
   const stats = { sourceMs: 0, workMs: 0, slowestMs: 0, bitrate: 0, lost: 0 }
   let input = 0, sent = 0
@@ -11,7 +12,9 @@ function speedCodec(core, eac3, report) {
   function rate(room, channels) {
     if (eac3) return Math.min(Math.floor(room/2)*500, channels === 6 ? 1024000 : 448000)
     const table = [96,112,128,160,192,224,256,320,384,448,512,576,640]
-    return 1000*(table.filter(r => r*4 <= room).pop() || 96)
+    const kbps = table.filter(r => r*4 <= room).pop()
+    if (!kbps) throw Error('audio capacity')
+    return 1000*kbps
   }
   function drain(final) {
     for (;;) {
@@ -28,20 +31,26 @@ function speedCodec(core, eac3, report) {
     if (!report || stats.sourceMs < 3000 || (!force && stats.sourceMs-sent < 15000)) return
     sent = stats.sourceMs
     report({ bitrate: stats.bitrate, lost: stats.lost, slowestMs: Math.round(stats.slowestMs),
-      // Above 1 the TV keeps up with 1.5x playback.
-      timesRealtime: Math.round(stats.sourceMs/1.5/Math.max(1,stats.workMs)*10)/10 })
+      // Above 1 the TV keeps up with playback.
+      timesRealtime: Math.round(stats.sourceMs/speed/Math.max(1,stats.workMs)*10)/10 })
   }
   return {
-    // Source time one new packet covers: 32 ms at 1.5x.
-    period: 48,
+    // A Dolby frame plays for 32 ms. The MKV grid is in source time.
+    period: 32 * speed,
     open(packet, laced, start) {
       if (packet.length < 8 || packet[0] !== 11 || packet[1] !== 119) throw Error('sync')
       const plus = packet[5] >> 3 > 10
       const mode = plus ? packet[4] >> 1 & 7 : packet[6] >> 5
-      const lfe = plus && packet[4] & 1
-      const channels = mode > 2 || lfe ? 6 : mode === 1 ? 1 : 2
+      // The core encodes mono, stereo or 5.1. Reject short E-AC-3 frames
+      // and other layouts before emitting packets with the wrong track header.
+      if (plus !== eac3 || (plus && (packet[4] >> 4) !== 3)) throw Error('audio frame')
+      if (![1,2,7].includes(mode)) throw Error('audio layout')
+      const lfe = plus ? packet[4] & 1 : (packet[6] >> (mode === 7 ? 0 : mode === 2 ? 2 : 4)) & 1
+      if (!!lfe !== (mode === 7)) throw Error('audio layout')
+      const channels = mode === 7 ? 6 : mode
       stats.bitrate = rate(laced ? packet.length-8 : packet.length,channels)
       if (!input) input = core._malloc(65536)
+      core._sc_rate(speed)
       const n = core._sc_open(eac3 ? 1 : 0, channels, stats.bitrate, start)
       if (n !== 1536) throw Error('open '+n)
     },

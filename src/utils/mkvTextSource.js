@@ -95,10 +95,11 @@ export const windowStart = (cues, msPerUnit, nowMs) => {
  * mapping the PGS source uses. `ready` resolves false when the track can't be read this
  * way, so the caller can fall back to asking the server for it.
  *
+ * `fontsOnly` reads attachments for a server script without opening a track or polling for lines.
  * `ass` accepts ASS tracks too. `gentle` is for a TV whose own player reads the same address: it
  * keeps the ranges out of the HTTP cache, asks for fewer at a time and refills in batches.
  */
-export const createInBandTextSource = ({streamUrl, subtitleOrdinal, language, getTime, onEvents, ass = false, gentle = false, fetchTimeoutMs = FETCH_TIMEOUT_MS}) => {
+export const createInBandTextSource = ({streamUrl, subtitleOrdinal, language, getTime, onEvents, ass = false, gentle = false, fontsOnly = false, fetchTimeoutMs = FETCH_TIMEOUT_MS}) => {
 	const concurrency = gentle ? 2 : READ_CONCURRENCY;
 	let isAss = false;
 	let track = null;
@@ -246,6 +247,7 @@ export const createInBandTextSource = ({streamUrl, subtitleOrdinal, language, ge
 	const prepare = async () => {
 		let head = await fetchRange(0, HEAD_BYTES - 1);
 		header = parseHeader(head);
+		if (fontsOnly) return header.attachmentsOffset !== null;
 		// Several ASS headers can be longer than the first read.
 		if (header.tracksEnd > head.length && header.tracksEnd <= MAX_TRACKS_BYTES) {
 			head = concat(head, await fetchRange(head.length, header.tracksEnd - 1));
@@ -360,7 +362,7 @@ export const createInBandTextSource = ({streamUrl, subtitleOrdinal, language, ge
 		return false;
 	});
 	ready.then((ok) => {
-		if (ok) run();
+		if (ok && !fontsOnly) run();
 	});
 
 	return {

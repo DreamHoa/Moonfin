@@ -192,7 +192,7 @@ function request(id, text) {
     job.end = Math.min(size-1, end+block)
     job.read = job.written = job.next = from
     try {
-      job.stream = speedStream(speedPlanData, from, speedCodec(speedCore, speedPlanData.eac3, stats => postMessage({ speed: stats })), b => {
+      job.stream = speedStream(speedPlanData, from, speedCodec(speedCore, speedPlanData.eac3, stats => postMessage({ speed: stats }), speedPlanData.rate), b => {
         const lo = Math.max(0,start-job.written), hi = Math.min(b.length,end+1-job.written)
         job.written += b.length
         if (hi <= lo) return

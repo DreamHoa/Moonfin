@@ -34,6 +34,9 @@ function store(bytes, start, end, n) {
 }
 
 export function speedPlan(bytes, choice, cues) {
+  const { rate } = choice
+  if (![1.25, 1.5, 2].includes(rate)) throw Error('rate')
+  const tickNs = Math.round(1000000 / rate)
   const h = parseHeader(bytes)
   const tracks = h.tracks.filter(t => t.type === 2)
   const selected = tracks[choice.ordinal]
@@ -56,13 +59,14 @@ export function speedPlan(bytes, choice, cues) {
         // private copy rather than growing the segment or shifting any index.
         if ([0xec,0x4461,0x7ba9].includes(id) && q-at >= 9) spare = [at,q]
         if (id === ID.TimestampScale) {
-          store(bytes, p, q, 666667)
+          store(bytes, p, q, tickNs)
           scale = true
         }
       })
       if (!scale && spare) {
         const [at,q] = spare
-        bytes.set([0x2a,0xd7,0xb1,0x83,0x0a,0x2c,0x2b],at)
+        bytes.set([0x2a,0xd7,0xb1,0x83],at)
+        store(bytes,at+4,at+7,tickNs)
         fillVoid(bytes,at+7,q)
         scale = true
       }
@@ -81,7 +85,7 @@ export function speedPlan(bytes, choice, cues) {
         if (t.type !== 2) {
           if (duration && t.type === 1) {
             const [a,b] = duration
-            const frameNs = Math.round(readUint(bytes,a,b-a) / 1.5)
+            const frameNs = Math.round(readUint(bytes,a,b-a) / rate)
             if (frameNs && frameNs < 16660000) throw Error('fps')
             store(bytes,a,b,frameNs)
           }
@@ -102,5 +106,5 @@ export function speedPlan(bytes, choice, cues) {
   const offsets = cues.map(c => c.start).filter(n => Number.isSafeInteger(n) && n >= pos)
   if (h.cuesOffset && h.segmentDataOffset + h.cuesOffset > pos) offsets.push(h.segmentDataOffset + h.cuesOffset)
   offsets.push(pos)
-  return { header: bytes.slice(0,pos), audio, selected: selected.number, eac3: selected.codec === 'A_EAC3', offsets: offsets.sort((a,b) => a-b) }
+  return { rate, header: bytes.slice(0,pos), audio, selected: selected.number, eac3: selected.codec === 'A_EAC3', offsets: offsets.sort((a,b) => a-b) }
 }

@@ -1,8 +1,8 @@
-# BU8000 1.5 倍速声音：保留原片的 Dolby 5.1
+# BU8000 四档倍速声音与验收
 
-2026-12-25 · `cloud/speed-audio` · 基于 `9edc03b1` · 模拟通过，待真机验收
+2026-12-26 · `cloud/speed-audio` · 合入 `bu8000` 的 `df9b43ca`，待人工验收
 
-倍速声音不再转成 AAC 双声道。原音轨是 AC3 就输出 AC3，是 EAC3 就输出 EAC3，声道、码率和响度信息都跟原片一致。原速播放不经过这些代码。
+原速不经过重编码。1.25×、1.5× 和 2× 依照原轨选择 AC3 或 EAC3，支持单声道、立体声和 5.1。重新编码时传递对白电平等信息。码率受封装容量和编码上限限制，电视识别六声道不能证明扬声器实际输出或响度一致。下面的云端数据来自原 1.5× 版本。
 
 ## 现象和原因
 
@@ -25,7 +25,7 @@
 
 - [speedcore](../vendor/speedcore/speedcore.c) 在后台线程里解码、保调缩短、再编码。五个主声道共用同一组拼接点，低音炮单独选点。由 FFmpeg 7.1.1 的 AC3、EAC3 部分编译，[build.sh](../vendor/speedcore/build.sh) 可以重建。
 - [speedCodec.js](../src/platform/tizen/speedCodec.js) 按原音频包的大小选码率，AC3 最高 640 kbps，EAC3 最高 1024 kbps。
-- [speedStream.js](../src/platform/tizen/speedStream.js) 把新音频包放回原来的位置。每 48 毫秒原片对应一个 32 毫秒的新包，跳转后时间仍落在同一格上。文件长度、画面数据和索引不变。
+- [speedStream.js](../src/platform/tizen/speedStream.js) 把新音频包放回原来的位置。按档位，每 40、48 或 64 毫秒原片对应一个 32 毫秒的新包。文件长度、画面数据和索引不变。
 - [speedPlan.js](../src/platform/tizen/speedPlan.js) 保留原音轨的描述和语言。只有 7.1 改写成 5.1。
 - 去掉旧的混音代码和两个 npm 音频依赖。声音模块从 927 KB 减到 805 KB。
 
@@ -84,10 +84,10 @@
 
 ### 读数
 
-用 `tools/cdp.mjs eval` 在播放页读取。
+在播放页按需读取以下字段，只保留枚举和数值。
 
-- **电视看到的音轨。** `JSON.stringify(webapis.avplay.getTotalTrackInfo())`。1.5 倍时编码和声道数应与 1 倍一样。接了回音壁或功放时，以它显示的格式为准。
-- **处理速度。** `JSON.stringify(__moonfin.readPlaybackLog().sessions[0].events)`。`speedRealtime` 是处理速度的 10 倍，30 表示比播放快 3 倍。低于 10 一定会卡，低于 20 要留意。开始约 10 秒后记第一次，之后只在明显变慢时再记。
+- **电视看到的音轨。** 在 AVPlay 当前音频流中只取 fourCC、channels 和 sample_rate。接了回音壁或功放时，以它显示的格式为准。
+- **处理速度。** 只取本次会话的 `speedRealtime` 数值，30 表示音频处理速度是播放需求的 3 倍。低于 10 表示处理跟不上播放，低于 20 要留意。
 - **丢包。** 出现 `speedLost` 就不正常，请记下影片的音轨编码和码率。
 
 ### 只有真机能确认

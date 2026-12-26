@@ -1,6 +1,6 @@
 # 三星 BU8000 · 开发与安装流程优化计划
 
-2026-12-25 · 基于 `bu8000`（原 `bu8000/playback-speed`）的 `c0680069` 制订，已完成离线实施和方案筛选。01、05、06、10 等待同一轮真机验收。勾选表示已有采用或放弃结论。
+2026-12-25 · 基于 `bu8000`（原 `bu8000/playback-speed`）的 `c0680069` 制订。四种构建已在 BU8000 上完成同片短测，日常首选 **M85**，遇到问题回退 **Legacy**。勾选表示已有采用或放弃结论。
 
 **目标是让一次试装只需发起一次命令。** 已验证的安装包可以直接复用。代码有变化时，工具负责检查、构建、签名、安装和收尾，成功只返回摘要。保持原版和 Lab 不变，只覆盖 Moonfin SolidTV（`MnfnSolid1.Moonfin`）。
 
@@ -10,16 +10,17 @@
 2. 先做 P0 的离线流程。沿用现有 `tools/TV.ps1`、`tools/Project.ps1`、`tools/Sign-SolidTV.ps1` 和 `tools/lib/Compare-Widget.ps1`。先让预演能说明选哪个包、为什么复用或重建、哪些步骤将被跳过。预演不读取签名材料，不连接电视。
 3. 先完成各阶段的离线实验，再集中验收。只有获得明确安装授权且电视空闲时，才操作真机。记录端到端用时，无需为本计划重装当前试听包。
 
-本机已增加 `Test`、`Deploy`、`ReleaseCheck`。现有 `Check`、`Build` 和 `Verify` 含义不变。当前倍速分支的完整检查及标准构建仍分别使用 `.\tv.cmd Check -Speed` 和 `.\tv.cmd Build -Speed`。
+本机已增加 `Test`、`Deploy`、`ReleaseCheck`。主线完整检查用 `.\tv.cmd Check`。日常部署预演用 `.\tv.cmd Deploy -Current -Mode M85`，回退时将模式改为 `Legacy`。省略模式仍默认 Standard，`ReleaseCheck` 也使用 Standard。
 
-## 离线采用结论
+## 采用结论
 
-- **02 至 04**　采用签名记录、输入快照、分阶段摘要和受限签名环境。复用已核验的候选包无需再次构建。普通预演不读签名材料，不访问电视。设备交互只在模拟环境验证。
+- **01 至 04**　采用签名记录、输入快照、分阶段摘要和受限签名环境。复用已核验的候选包无需再次构建。普通预演不读签名材料，不访问电视。四包均已核对安装、调试启动、实载脚本和登录。普通启动的可见状态与现场所见有出入，自动收尾仍需复核。
+- **05、06、10**　四包均通过 AVPlay 直放、暂停恢复、快进、PGS 绘制和 1.5× 切换短测。M85 签名包最小，Legacy 调试冷启动含核验用时最短。Standard 和 NoMin 不再用于日常试装。每种只测一次，未验证长期稳定性和实体遥控器。
 - **07、08**　采用按路径选择测试和手动 VS Code Tasks。跨模块、未知范围回退到完整回归。任一筛选零命中均失败。验收准备始终跑全量，标准包可在输入未变时复用。
 - **09**　暂不采用。[WITs 宿主](https://github.com/Samsung/Wits/blob/master/lib/hostAppHelper.js)给应用 ID 追加 WITs，[首次启动](https://github.com/Samsung/Wits/blob/master/command/start.js)会卸载该宿主再安装。它超出仅覆盖 SolidTV 的范围。一处 Solid JSX 标题改动引起大量 SystemJS 哈希文件变动，不能把单个文件推送视为整个构建已就绪。没有运行 WITs 真机刷新。
 - **11**　保留现有签名流程。本机未找到可直接沿用身份的 Tizen Studio Web CLI 与有效配置组合，没有迁移证书或测试其他作者。
 
-单包仅用于 Tizen test。编译使用 `PLATFORM=tizen` 和 `MOONFIN_FLAVOR=test`，目标为 `legacy` 或 `m85`，打包时同样显式选择 test，并传 `--legacy-only --unsigned`。实测压缩开关会改变脚本内容却保留同一个文件名，部署时需核对已解析入口的内容摘要。真机数据齐备之前保持标准双构建和默认压缩。
+单包仅用于 Tizen test。编译使用 `PLATFORM=tizen` 和 `MOONFIN_FLAVOR=test`，目标为 `legacy` 或 `m85`，打包时同样显式选择 test，并传 `--legacy-only --unsigned`。实测压缩开关会改变脚本内容却保留同一个文件名，部署时需核对已解析入口的内容摘要。M85 和 Legacy 均使用默认压缩。
 
 ## P0 · 消除重复操作
 
@@ -43,15 +44,15 @@
 
 ## P1 · 缩短日常编译与检查
 
-- [ ] **05 BU8000 单 Legacy 构建**　为本地 test 增加只生成兼容版的选项。同步调整 [打包脚本](../scripts/package.mjs) 和 [启动页](../scripts/bootPage.mjs)，保留 WebAPI、服务、资源、音频编解码器和应用身份。禁止混入旧 modern 目录。标准双构建继续可用。真机确认冷启动、实际入口和基本播放。
-- [ ] **06 快速构建压缩优化**　固定同一份输入，单独比较 [Vite 配置](../vite.config.js) 中已有的 `NOMIN=1` 与默认压缩。测构建时间、包大小、传输安装和冷启动。若总时间未改善或电视运行退化，恢复默认。正式验收保留正常压缩。
+- [x] **05 BU8000 单 Legacy 构建**　保留为回退包。[打包脚本](../scripts/package.mjs)和[启动页](../scripts/bootPage.mjs)已支持单包，真机确认实际入口和基本播放。调试冷启动含核验用时 6.949 秒。
+- [x] **06 快速构建压缩优化**　不采用 [Vite 配置](../vite.config.js) 的 `NOMIN=1` 作为日常方案。NoMin 准备耗时比 Legacy 短，但调试冷启动含核验用时 9.500 秒，四包中最长。
 - [x] **07 自动选择测试**　为 `.\tv.cmd Test` 建立改动与测试的映射，先覆盖音频、字幕、播放引擎、预读与打包。修正 [检查脚本](../scripts/checks.mjs) 在指定筛选条件却零命中时仍返回成功的问题。未知范围和跨模块高风险改动回退到全量检查。`.\tv.cmd ReleaseCheck` 负责完整回归和标准包准备，历史 `Verify` 只用于复核验收资料。
 - [x] **08 VS Code 原生任务**　通过 [VS Code Tasks](https://code.visualstudio.com/docs/debugtest/tasks) 暴露检查、试装和完整验收准备，复用同一套脚本和退出码。确保从工作区根目录执行。无需打开 AI 对话即可手动运行，保存文件、打开项目或 Git 提交均不自动操作电视。
 
 ## P2 · 验证官方工具与设备专用构建
 
 - [x] **09 Samsung WITs 热重载**　按 [三星 WITs 指南](https://developer.samsung.com/smarttv/develop/tools/additional-tools/wits.html) 用一处界面改动验证编译后产物能否重新加载。记录首次安装要求、后续刷新时间及登录和播放状态。单独确认 Solid JSX、SystemJS、哈希资源与 WASM 的限制。权限、服务及正式验收仍使用完整 WGT。
-- [ ] **10 Chromium 85 专用构建**　[三星规格](https://developer.samsung.com/smarttv/develop/specifications/web-engine-specifications.html)列出 2022 年 Tizen 6.5 使用 Chromium M85。评估减少面向 Chrome 38 的转换，保留本地文件加载和必要兼容处理，不直接切到面向 Chrome 98 的 modern。实测启动、遥控器、AVPlay、音轨、字幕、跳转和倍速，并保留切回标准构建的入口。
+- [x] **10 Chromium 85 专用构建**　采用符合[三星规格](https://developer.samsung.com/smarttv/develop/specifications/web-engine-specifications.html)的 M85 单包，保留本地文件加载和必要兼容处理。签名包 13,363,704 字节，部署就绪用时 25.125 秒。[后续播放复测](bu8000-playback-fixes.md#真机结果)也使用 M85。
 - [x] **11 官方 Tizen CLI 迁移评估**　上游已经支持 [Tizen CLI 打包签名及安装](https://developer.samsung.com/smarttv/develop/getting-started/using-sdk/command-line-interface.html)。先核实现有[作者身份和设备证书](https://developer.samsung.com/smarttv/develop/getting-started/setting-up-sdk/creating-certificates.html)能否原地沿用，再比较成功率、耗时与维护成本。编译和打包均显式使用 `MOONFIN_FLAVOR=test`。默认 `npm run package:tizen` 使用原版身份，不可直接作为试装命令。不能保持身份或没有明确收益时，保留现有方案并记录原因。
 
 ## 评估基准

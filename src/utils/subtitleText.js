@@ -26,9 +26,6 @@ const assTicks = (value) => {
 // Kana, Han and Hangul, which the font packed for libass doesn't have. It draws them as empty boxes.
 const EAST_ASIAN = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af\uf900-\ufaff]/;
 export const needsEastAsianFont = (text) => EAST_ASIAN.test(text || '');
-// The same for a whole script, by its spoken text alone, since a style can have a Chinese name.
-export const scriptNeedsEastAsianFont = (script) => (script || '').split('\n')
-	.some((line) => line.startsWith('Dialogue:') && needsEastAsianFont(line.split(',').slice(9).join(',')));
 
 // Override blocks come off, and so does whatever a \p tag draws, which is a shape's coordinates
 // rather than words. The split puts each block at an odd index.
@@ -41,6 +38,12 @@ export const assLineText = (text) => {
 		return '';
 	}).join('').replace(/\\[Nn]/g, '\n').replace(/\\h/g, ' ').trim();
 };
+
+// Only visible dialogue counts. Style names and inline font overrides can be in another language.
+export const scriptNeedsEastAsianFont = (script) => (script || '').split('\n').some((line) => {
+	if (!line.startsWith('Dialogue:') || !needsEastAsianFont(line)) return false;
+	return needsEastAsianFont(assLineText(line.split(',').slice(9).join(',')));
+});
 
 // ASS keeps its lines as Dialogue entries, with the text last so it can hold commas of its own.
 const parseAss = (text) => text.split(/\r?\n/).filter((line) => line.startsWith('Dialogue:')).map((line) => {

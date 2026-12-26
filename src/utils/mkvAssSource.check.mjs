@@ -36,7 +36,7 @@ const LINES = [
 ]
 const FONT = Uint8Array.from({ length: 5000 }, (_, i) => i & 255)
 
-const build = (zlib, codec = 'S_TEXT/ASS') => {
+const build = (zlib, codec = 'S_TEXT/ASS', indexCues = true) => {
   const pack = (text) => (zlib ? zlibSync(bytes(text)) : bytes(text))
   const encodings = zlib ? el(0x6d80, el(0x6240, el(0x5032, 1), el(0x5033, 0), el(0x5034, el(0x4254, 0)))) : []
   const tracks = el(0x1654ae6b,
@@ -61,7 +61,8 @@ const build = (zlib, codec = 'S_TEXT/ASS') => {
     el(0x61a7, el(0x466e, 'cover.jpg'), el(0x4660, 'image/jpeg'), el(0x465c, num(0, 3000))),
     el(0x61a7, el(0x466e, 'a.ttf'), el(0x4660, 'application/octet-stream'), el(0x465c, FONT)))
   const seek = (id, pos) => el(0x4dbb, el(0x53ab, num(id, 4)), el(0x53ac, num(pos, 4)))
-  return bytes(el(0x1a45dfa3, 0), el(0x18538067, el(0x114d9b74, seek(0x1941a469, at), seek(0x1c53bb6b, at + files.length)), info, tracks, ...clusters, files, el(0x1c53bb6b, ...cues)))
+  const index = seek(indexCues ? 0x1c53bb6b : 0x1654ae6b, indexCues ? at + files.length : seekSize + info.length)
+  return bytes(el(0x1a45dfa3, 0), el(0x18538067, el(0x114d9b74, seek(0x1941a469, at), index), info, tracks, ...clusters, files, el(0x1c53bb6b, ...cues)))
 }
 
 let file, asked
@@ -96,6 +97,18 @@ for (const zlib of [false, true]) {
   assert.deepEqual(fonts.map((f) => f.name), ['a.ttf'])
   assert.deepEqual(fonts[0].bytes, FONT)
   assert.deepEqual(await source.readFonts(1000, 100), [], 'fonts over the limit are left out')
+  source.dispose()
+}
+
+// A complete server script needs only the attachments, even without a subtitle cue index.
+for (const indexed of [false, true]) {
+  file = build(false, 'S_TEXT/ASS', indexed)
+  asked = []
+  const source = createInBandTextSource({ streamUrl: 'x', gentle: true, fontsOnly: true })
+  assert.equal(await source.ready, true)
+  assert.equal(asked.length, 1, 'only the file header before reading attachments')
+  assert.deepEqual(await source.readFonts(1000), [{ name: 'a.ttf', bytes: FONT }])
+  assert.ok(asked.every((r) => r[2] === 'no-store'))
   source.dispose()
 }
 

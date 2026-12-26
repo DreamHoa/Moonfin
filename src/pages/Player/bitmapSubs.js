@@ -27,9 +27,17 @@ let ass = null
 let pgs = null
 let preparingPgs = null
 let gen = 0
-// The file reader behind an ASS track the server couldn't give, and its fonts' addresses.
+// The active MKV reader and the font URLs kept alive for the renderer.
 let assFile = null
 let fontUrls = []
+const releaseFonts = () => {
+  fontUrls.forEach((url) => URL.revokeObjectURL(url))
+  fontUrls = []
+}
+const useFileFonts = (fonts) => {
+  fontUrls = fonts.map((font) => URL.createObjectURL(new Blob([font.bytes])))
+  return fontUrls
+}
 // While paused nothing calls tick, so a picture still loading is drawn from here.
 let still = false
 let redraw = null
@@ -49,8 +57,7 @@ const reset = () => {
   if (assFile) assFile.dispose()
   assFile = null
   if (ass) disposeAssRenderer(ass)
-  fontUrls.forEach((url) => URL.revokeObjectURL(url))
-  fontUrls = []
+  releaseFonts()
   if (pgs) disposePgsRenderer(pgs)
   if (ass || pgs) clearAssCanvas(subtitleCanvas())
   ass = null
@@ -73,13 +80,27 @@ const useAss = (r, fontScale) => {
   fitAss(subtitleRect())
 }
 
+// The server may supply the complete script without listing the MKV's attached fonts.
+const readFileFonts = async (fileText) => {
+  const source = createInBandTextSource({ streamUrl: fileText.streamUrl, gentle: true, fontsOnly: true })
+  assFile = source
+  try {
+    if (!(await source.ready) || assFile !== source) return []
+    return await source.readFonts(FONTS_MS)
+  } finally {
+    if (assFile === source) {
+      source.dispose()
+      assFile = null
+    }
+  }
+}
+
 // The track's own header and the lines near the playhead out of the MKV, for a server that has no
 // script to give. The renderer is handed the script again as more lines come in.
 const startAssFromFile = async (stream, fontScale, onError, mine) => {
   const lines = []
   // Without a font of its own, a Chinese, Japanese or Korean track reads better as the app's plain text.
-  let fonts = []
-  const boxes = (events) => !fonts.length && events.some((event) => needsEastAsianFont(event.Text))
+  const boxes = (events) => !fontUrls.length && events.some((event) => needsEastAsianFont(event.Text))
   const source = createInBandTextSource({
     streamUrl: stream.fileText.streamUrl,
     subtitleOrdinal: stream.fileText.ordinal,
@@ -101,15 +122,17 @@ const startAssFromFile = async (stream, fontScale, onError, mine) => {
     if (assFile === source) assFile = null
     return false
   }
-  if (mine === gen) fonts = await source.readFonts(FONTS_MS)
+  if (mine !== gen) return false
+  const fonts = await source.readFonts(FONTS_MS)
   if (mine !== gen) return false
   const draw = async (urls) => {
+    const sent = lines.length
     const r = await initAssCanvasRenderer(subtitleCanvas(), null, urls, (err) => {
       if (mine !== gen || (ass && ass !== r)) return
       // A font the engine can't take shouldn't cost the lines.
       if (!urls.length) return onError(err)
       ass = null
-      fonts = []
+      releaseFonts()
       draw([]).then((ok) => {
         if (!ok && mine === gen) onError(err)
       })
@@ -118,15 +141,18 @@ const startAssFromFile = async (stream, fontScale, onError, mine) => {
       disposeAssRenderer(r)
       return false
     }
-    if (r) useAss(r, fontScale)
-    return !!r
+    if (!r) return false
+    useAss(r, fontScale)
+    // Batches received during initialization may be the last ones for a while.
+    if (lines.length !== sent) setAssScript(r, source.script(lines))
+    return true
   }
-  fontUrls = fonts.map((font) => URL.createObjectURL(new Blob([font.bytes])))
-  const drawn = await draw(fontUrls)
+  const drawn = await draw(useFileFonts(fonts))
   // The plain text reads the file itself.
   if (!drawn && assFile === source) {
     source.dispose()
     assFile = null
+    releaseFonts()
   }
   return drawn
 }
@@ -160,14 +186,20 @@ export const startAss = async (stream, fontScale, onError, at = 0) => {
       if (mine !== gen || !isAssScript(script)) return false
     }
   }
-  const urls = playback.getAssFontsUrl(stream)
-  if (!urls.length && scriptNeedsEastAsianFont(script)) return false
+  let urls = playback.getAssFontsUrl(stream)
+  if (!urls.length && scriptNeedsEastAsianFont(script)) {
+    const fonts = await readFileFonts(stream.fileText)
+    if (mine !== gen || !fonts.length) return false
+    urls = useFileFonts(fonts)
+    fromFile = true
+  }
   const r = await initAssCanvasRenderer(subtitleCanvas(), url, urls, failed, script)
   if (mine !== gen) {
     disposeAssRenderer(r)
     return false
   }
   if (r) useAss(r, fontScale)
+  else releaseFonts()
   return !!r
 }
 

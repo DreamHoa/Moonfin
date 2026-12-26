@@ -1,21 +1,72 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
-import { speedChoice } from '../../pages/Player/speedChoice.js'
+import { playbackRates, speedBitrateWarning, speedChoice } from '../../pages/Player/speedChoice.js'
 import { parseHeader, readElementHeader } from '../../utils/mkvPgsSource.js'
 import { speedPlan } from './speedPlan.js'
+
 
 const source = { Size: 10e6, Container: 'mkv', MediaStreams: [
   { Type: 'Video', RealFrameRate: 23.976 }, { Type: 'Audio', Index: 1, Codec: 'truehd' },
   { Type: 'Audio', Index: 4, Codec: 'E-AC-3', SampleRate: 48000 },
 ] }
 const info = { mediaSource: source, playMethod: 'DirectPlay' }
-const choice = speedChoice(info, 4)
-assert.deepEqual(choice, { ordinal: 1, count: 2, codec: 'eac3' })
-assert.equal(speedChoice(info,1),null)
-assert.equal(speedChoice({ ...info, playMethod: 'Transcode' },4),null)
-source.MediaStreams[0].RealFrameRate = 60
-assert.equal(speedChoice(info,4),null)
+assert.deepEqual(playbackRates,[1,1.25,1.5,2])
+const choice = speedChoice(info, 4, 1.5)
+assert.deepEqual(choice, { ordinal: 1, count: 2, codec: 'eac3', rate: 1.5 })
+assert.equal(speedChoice(info,1,1.25),null)
+assert.equal(speedChoice({ ...info, playMethod: 'Transcode' },4,2),null)
+assert.equal(speedChoice(info,4,1.75),null)
+// Only use the selected internal track to check the 1.25x bitrate floor.
+const audio = source.MediaStreams[2]
+for (const codec of ['AC3', 'E-AC-3']) {
+  audio.Codec = codec
+  for (const bits of [96000, 128000, '160000', 191999]) {
+    audio.BitRate = bits
+    assert.equal(speedChoice(info,4,1.25),null)
+    for (const rate of [1.5,2]) assert.equal(speedChoice(info,4,rate).rate,rate)
+  }
+  for (const bits of [192000, 384000, 0, null, undefined, 'unknown']) {
+    audio.BitRate = bits
+    assert.equal(speedChoice(info,4,1.25).rate,1.25)
+  }
+}
+delete audio.BitRate
+const multi = { ...info, mediaSource: { ...source, Bitrate: 12e6, MediaStreams: [
+  source.MediaStreams[0], { ...audio, Index: 1, BitRate: 128000 },
+  { ...audio, Index: 2, BitRate: 96000, IsExternal: true }, { ...audio, BitRate: 192000 },
+] } }
+assert.equal(speedChoice(multi,1,1.25),null)
+assert.match(speedBitrateWarning(multi,1,1.25), /192 kbps/)
+assert.equal(speedBitrateWarning(multi,1,1.5),'')
+assert.equal(speedBitrateWarning(multi,4,1.25),'')
+assert.equal(speedChoice(multi,4,1.25).ordinal,1)
+for (const rate of [1.25,1.5,2]) {
+  source.MediaStreams[0].RealFrameRate = 60/rate
+  assert.equal(speedChoice(info,4,rate).rate,rate)
+  source.MediaStreams[0].RealFrameRate++
+  assert.equal(speedChoice(info,4,rate),null)
+}
+
+Object.assign(source.MediaStreams[0],{ Codec: 'h264', Width: 3840, RealFrameRate: 23.976 })
+assert.equal(speedChoice(info,4,1.25).rate,1.25)
+assert.equal(speedChoice(info,4,2),null)
+source.MediaStreams[0].Codec = 'hevc'
+assert.equal(speedChoice(info,4,2).rate,2)
+
+for (const rate of [1.25,1.5,2]) {
+  for (const BitRate of [80000,1280000]) {
+    audio.BitRate = BitRate
+    assert.equal(speedChoice(info,4,rate),null)
+    assert.ok(speedBitrateWarning(info,4,rate))
+  }
+  audio.BitRate = 384000
+  audio.Channels = 5
+  assert.equal(speedChoice(info,4,rate),null)
+  audio.Channels = 6
+  assert.equal(speedChoice(info,4,rate).rate,rate)
+}
+assert.equal(speedBitrateWarning(info,4,1),'')
 
 const elem = (id, bytes) => [...Buffer.from(id.toString(16), 'hex'),128+bytes.length,...bytes]
 const entry = (n, codec) => elem(0xae, [

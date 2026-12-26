@@ -1,5 +1,5 @@
 // The sped-up sound on six real seconds, without a TV: same codec, channels, bitrate and
-// header words as the source, on the exact 1.5x times, with every picture byte kept.
+// header words as the source, on the selected playback times, with every picture byte kept.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { parseHeader, readElementHeader, readUint } from '../../utils/mkvPgsSource.js'
@@ -10,6 +10,18 @@ import { coreSource } from '../../../scripts/speedCodecs.mjs'
 const text = name => readFileSync(new URL('./'+name+'.js', import.meta.url), 'utf8')
 const { speedStream, speedCodec } = Function(text('speedStream')+text('speedCodec')+'\nreturn { speedStream, speedCodec }')()
 const core = await Function('process', coreSource()+'return make_speedcore()')(undefined)
+// Reject the silent 80 kbps case, 5.0 with an absent LFE, and short
+// E-AC-3 frames before any data is written into the accelerated stream.
+for (const rate of [1.25, 1.5, 2]) {
+  const stereo = new Uint8Array(320)
+  stereo.set([11,119,0,0,10,64,64])
+  const five = new Uint8Array(1792)
+  five.set([11,119,0,0,30,64,224])
+  const short = Uint8Array.of(11,119,0,0,47,128,0,0)
+  assert.throws(() => speedCodec(core,false,null,rate).open(stereo,false,0), /capacity/)
+  assert.throws(() => speedCodec(core,false,null,rate).open(five,false,0), /layout/)
+  assert.throws(() => speedCodec(core,true,null,rate).open(short,false,0), /frame/)
+}
 const join = list => new Uint8Array(Buffer.concat(list))
 
 // Blocks as [track, ms, payload], in the scale the header names. FFmpeg writes no lacing.
@@ -57,54 +69,57 @@ const picture = blocks(source, 1e6).filter(b => b[0] === 1)
 
 const run = (plan, input, from = 0, step = 9973) => {
   const out = [], reports = []
-  const s = speedStream(plan, from, speedCodec(core, plan.eac3, r => reports.push(r)), b => out.push(b.slice()))
+  const s = speedStream(plan, from, speedCodec(core, plan.eac3, r => reports.push(r), plan.rate), b => out.push(b.slice()))
   for (let i = from; i < input.length; i += step) s.push(input.slice(i, i+step), i+step >= input.length)
   s.close()
   return { out: join(out), report: reports.pop() }
 }
-const sound = (out, track) => blocks(out, 666667).filter(b => b[0] === track).sort((a, b) => a[1]-b[1])
+const sound = (out, track, scale = 666667) => blocks(out, scale).filter(b => b[0] === track).sort((a, b) => a[1]-b[1])
 
 for (const [ordinal, codec, name] of [[0,'ac3','A_AC3'],[1,'eac3','A_EAC3']]) {
-  const plan = speedPlan(index.head.slice(), { ordinal, count: 2, codec }, index.cues)
-  const { out, report } = run(plan, source), track = ordinal+2
-  assert.equal(out.length, source.length)
-  assert.equal(report.lost, 0)
-  const parsed = parseHeader(out), before = parseHeader(source).tracks
-  assert.equal(parsed.timestampScale, 666667)
-  assert.deepEqual(parsed.tracks.filter(t => t.type === 2).map(t => t.codec), [name])
-  assert.equal(parsed.tracks.find(t => t.type === 2).language, before.find(t => t.number === track).language)
+  for (const rate of [1.25, 1.5, 2]) {
+    const scale = Math.round(1e6 / rate)
+    const plan = speedPlan(index.head.slice(), { ordinal, count: 2, codec, rate }, index.cues)
+    const { out, report } = run(plan, source), track = ordinal+2
+    assert.equal(out.length, source.length)
+    assert.equal(report.lost, 0)
+    const parsed = parseHeader(out), before = parseHeader(source).tracks
+    assert.equal(parsed.timestampScale, scale)
+    assert.deepEqual(parsed.tracks.filter(t => t.type === 2).map(t => t.codec), [name])
+    assert.equal(parsed.tracks.find(t => t.type === 2).language, before.find(t => t.number === track).language)
 
-  const list = blocks(out, 666667), seen = list.filter(b => b[0] === 1)
-  assert.deepEqual([...new Set(list.map(b => b[0]))].sort(), [1,track])
-  assert.equal(seen.length, picture.length)
-  seen.forEach((b, i) => {
-    assert.deepEqual(b[2], picture[i][2])
-    assert.ok(Math.abs(b[1]-picture[i][1]/1.5) < 0.01)
-  })
-  const made = sound(out, track), old = blocks(source, 1e6).filter(b => b[0] === track)
-  // 32 ms each, on one grid from the start of the film.
-  assert.ok(Math.abs(made.length*48-old.length*32) < 100, name+' '+made.length)
-  made.forEach((b, i) => assert.ok(Math.abs(b[1]-made[0][1]-i*32) < 0.01))
-  const { compr: _, ...expected } = words(old[0][2])
-  for (const b of made) {
-    const { compr: __, ...got } = words(b[2])
-    assert.deepEqual(got, expected)
+    const list = blocks(out, scale), seen = list.filter(b => b[0] === 1)
+    assert.deepEqual([...new Set(list.map(b => b[0]))].sort(), [1,track])
+    assert.equal(seen.length, picture.length)
+    seen.forEach((b, i) => {
+      assert.deepEqual(b[2], picture[i][2])
+      assert.ok(Math.abs(b[1]-picture[i][1]/rate) < 0.01)
+    })
+    const made = sound(out, track, scale), old = blocks(source, 1e6).filter(b => b[0] === track)
+    // 32 ms each, on one grid from the start of the film.
+    assert.ok(Math.abs(made.length*32*rate-old.length*32) < 100, name+' '+made.length)
+    made.forEach((b, i) => assert.ok(Math.abs(b[1]-made[0][1]-i*32) < 0.01))
+    const { compr: _, ...expected } = words(old[0][2])
+    for (const b of made) {
+      const { compr: __, ...got } = words(b[2])
+      assert.deepEqual(got, expected)
+    }
+    // The compression word follows the film: each one comes from the source frame near its time.
+    made.slice(1,-1).forEach((b, i) => {
+      const at = Math.round(b[1]*rate/32), near = old.slice(Math.max(0,at-2),at+3).map(o => words(o[2]).compr)
+      assert.ok(near.includes(words(b[2]).compr), name+' compr '+i)
+    })
+    // AVPlay asks for ranges again. Reading from a cluster gives frames at the same bytes.
+    const from = plan.offsets[2], part = run(plan, source, from).out, whole = out.subarray(from)
+    assert.equal(part.length, whole.length)
+    const heads = b => { const at = []; for (let i = 0; i+1 < b.length; i++) if (b[i] === 11 && b[i+1] === 119) at.push(i); return at }
+    const a = new Set(heads(part)), all = heads(whole)
+    assert.ok(all.filter(i => a.has(i)).length > all.length*0.95)
+    assert.deepEqual(run(plan, source, 0, 331).out, out)
   }
-  // The compression word follows the film: each one comes from the source frame near its time.
-  made.slice(1,-1).forEach((b, i) => {
-    const at = Math.round(b[1]*1.5/32), near = old.slice(Math.max(0,at-2),at+3).map(o => words(o[2]).compr)
-    assert.ok(near.includes(words(b[2]).compr), name+' compr '+i)
-  })
-  // AVPlay asks for ranges again. Reading from a cluster gives frames at the same bytes.
-  const from = plan.offsets[2], part = run(plan, source, from).out, whole = out.subarray(from)
-  assert.equal(part.length, whole.length)
-  const heads = b => { const at = []; for (let i = 0; i+1 < b.length; i++) if (b[i] === 11 && b[i+1] === 119) at.push(i); return at }
-  const a = new Set(heads(part)), all = heads(whole)
-  assert.ok(all.filter(i => a.has(i)).length > all.length*0.95)
-  assert.deepEqual(run(plan, source, 0, 331).out, out)
 }
 
-const plan = speedPlan(index.head.slice(), { ordinal: 0, count: 2, codec: 'ac3' }, index.cues)
+const plan = speedPlan(index.head.slice(), { ordinal: 0, count: 2, codec: 'ac3', rate: 1.5 }, index.cues)
 // One unreadable frame must not end playback.
 {
   const bad = source.slice()

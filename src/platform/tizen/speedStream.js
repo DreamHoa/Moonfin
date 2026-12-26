@@ -1,7 +1,7 @@
 // Classic worker, shared by the live relay and the local byte-stream tests.
 // Parse just enough EBML to locate audio blocks. Video payloads pass through,
 // including when an upstream range starts or ends in the middle of a frame.
-// Times keep their source values. The header's TimestampScale makes them 1.5x.
+// Times keep their source values. The header's TimestampScale sets the playback rate.
 function speedStream(plan, offset, codec, emit) {
   const output = [], pending = [], spill = []
   let carry = new Uint8Array(0), skip = 0, queued = 0
@@ -90,8 +90,8 @@ function speedStream(plan, offset, codec, emit) {
       // A packet that has outgrown its own place moves to the next one with room.
       if (!silent && !pending.some(slot => slot.end > made && put(slot,item))) {
         spill.push(item)
-        // One missing 32 ms packet is better than ending playback.
-        if (spill.length > 16) { spill.shift(); codec.lost() }
+        // Do not keep serving a silent stream when no packet fits.
+        if (spill.length > 16) { codec.lost(); throw Error('audio overflow') }
       }
       made++
       seal()
@@ -218,7 +218,7 @@ function speedStream(plan, offset, codec, emit) {
     if (i < b.length) carry = b.slice(i)
     if (final) {
       drain(true)
-      if (pending.length || carry.length || skip || header) throw Error('incomplete stream')
+      if (spill.length || pending.length || carry.length || skip || header) throw Error('incomplete stream')
     }
   }
   return { push, close: () => codec.close() }

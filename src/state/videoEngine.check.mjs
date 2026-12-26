@@ -199,15 +199,17 @@ globalThis.__platform = 'tizen'
   assert.deepEqual(modes, ['three', 'three', 'split', 'two'])
   const originalRelay = globalThis.__relay
   globalThis.__relay = (url, size, fail, mode, speed) => ({
-    url: 'http://127.0.0.1:12345/speed', speed: !!speed, close() {},
+    url: 'http://127.0.0.1:12345/speed', speed: speed.rate, close() {},
   })
-  await engine.open({ ...opts, startSeconds: 90, speed: { ordinal: 0 } })
-  assert.equal(engine.playbackRate(), 1.5)
-  assert.equal(engine.duration(), 8100)
-  assert.deepEqual(av.calls.filter(c => c[0] === 'seek').at(-1), ['seek', 60000, 'IDLE'])
-  av.listener.oncurrentplaytime(62000)
-  assert.equal(engine.currentTime(), 93, 'subtitle and progress clock remain in title seconds')
-  await engine.stop()
+  for (const rate of [1.25, 1.5, 2]) {
+    await engine.open({ ...opts, startSeconds: 90, speed: { ordinal: 0, rate } })
+    assert.equal(engine.playbackRate(), rate)
+    assert.equal(engine.duration(), 5400 * rate)
+    assert.deepEqual(av.calls.filter(c => c[0] === 'seek').at(-1), ['seek', 90000 / rate, 'IDLE'])
+    av.listener.oncurrentplaytime(90000 / rate + 2000)
+    assert.equal(engine.currentTime(), 90 + 2 * rate, 'subtitle and progress clock remain in title seconds')
+    await engine.stop()
+  }
   globalThis.__relay = originalRelay
   const buffers = []
   av.setBufferingParam = (_, unit, seconds) => buffers.push(seconds)
