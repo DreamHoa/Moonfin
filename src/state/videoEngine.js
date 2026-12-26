@@ -491,7 +491,7 @@ let pendingTracks = null
 let cueTimer = null
 
 const avStreamMs = (titleMs) => Math.round(Math.max(0, titleMs - line.offset * 1000) / (line.rate || 1))
-export const playbackRate = () => mode === 'avplay' && relay?.speed ? 1.5 : 1
+export const playbackRate = () => mode === 'avplay' && relay ? line.rate : 1
 
 // AVPlay shapes its letterbox from the decoded frame, so anamorphic rips come out squeezed. Fit
 // hands it a box of the shape the stream declares instead. The rect goes after the method, which
@@ -713,8 +713,8 @@ const openAvplay = async (o) => {
     relay = local
   }
   line.rangeSeek = relay ? o.rangeSeek : null
-  if (relay?.speed) {
-    line.rate = 1.5
+  if (relay?.speed > 1) {
+    line.rate = relay.speed
     // Only the selected track remains in the accelerated file.
     if (pendingTracks) pendingTracks.audioApplied = true
   } else if (o.speed && o.nativeSub && relay) throw Error('Speed unavailable')
@@ -770,7 +770,7 @@ const openAvplay = async (o) => {
       startSeek = resumeSeek = { recover: recoverResume }
     }
     if (isTranscode && isHls) deferredMs = ms
-    else if ((o.nativeSub && !relay?.speed) || !tz.avplaySeekIdle(avStreamMs(ms), onRefused)) {
+    else if ((o.nativeSub && line.rate === 1) || !tz.avplaySeekIdle(avStreamMs(ms), onRefused)) {
       if (relay) throw new Error('Local IDLE seek unavailable')
       postPlayMs = ms
     }

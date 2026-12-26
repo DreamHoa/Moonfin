@@ -1,59 +1,58 @@
-// Loaded in the private relay worker. One 48 kHz Dolby sync frame (1536
-// samples) becomes exactly one AAC-LC frame (1024 samples). Never accumulate
-// fractional sample or timestamp error. Keep the search common to both ears.
-function speedAudio(dec, enc) {
+// Classic relay worker. A Dolby packet supplies 1536 samples per channel.
+// Advance on the original timeline by an integer hop for each AAC frame.
+function speedAudio(dec, enc, rate) {
+  const hop = 1024 * rate
+  const fade = 384, search = 576
+  const needed = Math.max(hop, 1024 + fade + search)
   const d = dec._audio_eac3_create()
   const e = enc._ae_create(48000, 2, 128000, 2, 0)
   const input = dec._malloc(16384)
   if (!d || !e || !input || enc._ae_frame_length(e) !== 1024 || enc._ae_delay(e) !== 2048) throw Error('codec')
-  const left = new Float32Array(1536), right = new Float32Array(1536)
-  const tailL = new Float32Array(288), tailR = new Float32Array(288)
+  const left = new Float32Array(needed + 1536), right = new Float32Array(needed + 1536)
+  const tailL = new Float32Array(fade), tailR = new Float32Array(fade)
+  let available = 0
   let first = true, priming = 2, waiting = 0
 
-  // The 5.1 matrix reserves headroom for fully correlated channels. Restore
-  // center dialogue to 0.70 per side, backing off both sides together on peaks.
-  const maxMixGain = 2, peakLimit = 0.89
-  let mixGain = maxMixGain
-  function levelSurround(peak) {
-    // Limit before the existing 6 ms crossfade, including its saved tail.
-    // Allow about 1 dB of PCM headroom and release over ~160 ms at 48 kHz.
-    const target = peak * maxMixGain > peakLimit ? peakLimit / peak : maxMixGain
-    mixGain = target < mixGain ? target : mixGain + (target - mixGain) / 8
-    for (let j = 0; j < 1536; j++) {
-      left[j] *= mixGain
-      right[j] *= mixGain
-    }
-  }
-
-  // Waveform similarity overlap-add, a fixed 32 ms analysis hop and a
-  // 21.33 ms synthesis hop. Search for the best splice in the next 4.7 ms.
-  function overlap() {
+  // WSOLA: search 12 ms for a common splice across both ears. Refine the
+  // best coarse match at sample precision. Never feed the offset into hop.
+  function overlap(send) {
     const k = enc._ae_input(e, 1024) >>> 1
     if (!k) throw Error('allocation')
     const out = enc.HEAP16
     let start = 0, best = -Infinity
     if (!first) {
-      for (let s = 0; s <= 224; s++) {
-        let cross = 0, energy = 1e-12
-        for (let j = 0; j < 288; j += 6) {
-          const l = left[s+j], r = right[s+j]
-          cross += l * tailL[j] + r * tailR[j]
-          energy += l*l + r*r
+      const limit = Math.min(search, Math.max(0, available - 1024))
+      for (const step of [4,1]) {
+        const lo = step === 4 ? 0 : Math.max(0,start-3)
+        const hi = step === 4 ? limit : Math.min(limit,start+3)
+        for (let s = lo; s <= hi; s += step) {
+          let cross = 0, energy = 1e-12
+          for (let j = 0; j < fade; j += 4) {
+            const l = left[s+j], r = right[s+j]
+            cross += l * tailL[j] + r * tailR[j]
+            energy += l*l + r*r
+          }
+          const score = cross / Math.sqrt(energy)
+          if (score > best) { best = score; start = s }
         }
-        const score = cross / Math.sqrt(energy)
-        if (score > best) { best = score; start = s }
       }
     }
     for (let j = 0; j < 1024; j++) {
-      const w = first || j >= 288 ? 1 : j / 288
+      const w = first || j >= fade ? 1 : j / fade
       const l = w === 1 ? left[start+j] : left[start+j]*w + tailL[j]*(1-w)
       const r = w === 1 ? right[start+j] : right[start+j]*w + tailR[j]*(1-w)
       out[k+2*j] = Math.min(32767,Math.max(-32767,l*32767))
       out[k+2*j+1] = Math.min(32767,Math.max(-32767,r*32767))
     }
-    tailL.set(left.subarray(start+1024, start+1312))
-    tailR.set(right.subarray(start+1024, start+1312))
+    tailL.set(left.subarray(start+1024, start+1024+fade))
+    tailR.set(right.subarray(start+1024, start+1024+fade))
     first = false
+    left.copyWithin(0,hop,available)
+    right.copyWithin(0,hop,available)
+    available = Math.max(0, available-hop)
+    waiting++
+    if (enc._ae_encode(e, 1024) < 0) throw Error('AAC')
+    drain(send)
   }
   function drain(send) {
     const n = enc._ae_output_len(e)
@@ -78,28 +77,31 @@ function speedAudio(dec, enc) {
       const count = dec._audio_eac3_channels(d), p = dec._audio_eac3_output(d) >>> 2
       const x = dec.HEAPF32
       if (![1,2,6,8].includes(count)) throw Error('layout')
-      let peak = 0
+      // Keep the downmix matrix fixed. No gain compensation or automatic leveling.
       for (let j = 0; j < 1536; j++) {
-        const i = p+j
+        const i = p+j, at = available+j
         if (count < 3) {
-          left[j] = x[i]
-          right[j] = x[count === 1 ? i : i+1536]
+          left[at] = x[i]
+          right[at] = x[count === 1 ? i : i+1536]
         } else {
           const c = x[i+3072]*0.35
-          left[j] = c + x[i]*0.45 + x[i+6144]*0.2 + (count === 8 ? x[i+9216]*0.15 : 0)
-          right[j] = c + x[i+1536]*0.45 + x[i+7680]*0.2 + (count === 8 ? x[i+10752]*0.15 : 0)
-          if (count === 6) peak = Math.max(peak, Math.abs(left[j]), Math.abs(right[j]))
+          left[at] = c + x[i]*0.45 + x[i+6144]*0.2 + (count === 8 ? x[i+9216]*0.15 : 0)
+          right[at] = c + x[i+1536]*0.45 + x[i+7680]*0.2 + (count === 8 ? x[i+10752]*0.15 : 0)
         }
       }
-      if (count === 6) levelSurround(peak)
-      waiting++
-      overlap()
-      if (enc._ae_encode(e, 1024) < 0) throw Error('AAC')
-      drain(send)
+      available += 1536
+      while (available >= needed) overlap(send)
     },
     finish(send) {
+      // Round only once at EOF, to the nearest complete AAC frame.
+      while (available >= hop/2) {
+        left.fill(0,available)
+        right.fill(0,available)
+        overlap(send)
+      }
       if (!first && enc._ae_flush(e) < 0) throw Error('flush')
       drain(send)
+      if (waiting) throw Error('incomplete AAC')
     },
     close() { dec._free(input); dec._audio_eac3_destroy(d); enc._ae_destroy(e) },
   }

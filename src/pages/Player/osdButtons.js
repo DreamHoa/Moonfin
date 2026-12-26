@@ -121,8 +121,8 @@ export const osdButtons = (f, s) => {
   }
   if (!f.isLive && f.speedVisible) bottom.unshift({
     id: 'speed', action: 'speed', icon: 'speed_rounded',
-    label: f.speedBusy ? '正在切换倍速' : f.speed ? '1.5× · 恢复原速' : '1× · 切换到 1.5×',
-    active: !!f.speed, disabled: !!f.speedBusy,
+    label: f.speedBusy ? '正在切换倍速' : '播放速度 · ' + (f.speed || 1) + '×',
+    active: f.speed > 1, disabled: !!f.speedBusy,
   })
   return { top, bottom }
 }

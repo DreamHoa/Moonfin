@@ -17,7 +17,11 @@ assert.ok(!ids({}).includes('queue'), 'no queue without a playlist')
 assert.ok(!ids({}).includes('speed'))
 assert.equal(ids({ speedVisible: true })[0], 'speed')
 assert.ok(!ids({ speedVisible: true, isLive: true }).includes('speed'))
-assert.equal(osdButtons({ speedVisible: true, speed: true }, {}).bottom[0].active, true)
+for (const speed of [1, 1.25, 1.5, 2]) {
+  const button = osdButtons({ speedVisible: true, speed }, {}).bottom[0]
+  assert.equal(button.active, speed > 1)
+  assert.ok(button.label.includes(speed + '×'))
+}
 assert.deepEqual(ids({ canQueue: true }).slice(0, 3), ['chapters', 'episodes', 'queue'], 'after Episodes')
 assert.equal(osdButtons({ canQueue: true }, {}).bottom.find((b) => b.id === 'queue').action, 'queue')
 assert.equal(ids({ canQueue: true }, { osdButtonOrderTv: ['queue', 'chapters'] })[0], 'queue', 'a synced order moves it')

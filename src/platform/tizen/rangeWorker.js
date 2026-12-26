@@ -192,7 +192,7 @@ function request(id, text) {
     job.end = Math.min(size-1, end+block)
     job.read = job.written = job.next = from
     try {
-      job.stream = speedStream(speedPlanData, from, speedAudio(decoder,encoder), b => {
+      job.stream = speedStream(speedPlanData, from, speedAudio(decoder,encoder,speedPlanData.rate), b => {
         const lo = Math.max(0,start-job.written), hi = Math.min(b.length,end+1-job.written)
         job.written += b.length
         if (hi <= lo) return
@@ -264,7 +264,7 @@ self.onmessage = async ({ data }) => {
       const modules = await Promise.all([make_eac3(),make_aac()])
       decoder = modules[0]
       encoder = modules[1]
-      speedAudio(decoder,encoder).close()
+      speedAudio(decoder,encoder,speedPlanData.rate).close()
     } catch { return fail() }
   }
   net.bind(server, new tv.NetAddress('af_inet', new Uint8Array([127, 0, 0, 1]), 0))

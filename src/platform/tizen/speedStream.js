@@ -3,6 +3,8 @@
 // including when an upstream range starts or ends in the middle of a frame.
 function speedStream(plan, offset, codec, emit) {
   const output = [], pending = []
+  const hop = 1024 * plan.rate
+  let samples = 0
   let carry = new Uint8Array(0), skip = 0, queued = 0
   let header = offset === 0 ? plan.header.length : 0
   function vint(b, at, id) {
@@ -43,20 +45,38 @@ function speedStream(plan, offset, codec, emit) {
       emit(b)
     }
   }
+  function seal(slot) {
+    slot.wait = 0
+    pad(slot.bytes,slot.used)
+    pending.shift()
+    release()
+  }
   function packet(aac) {
-    const slot = pending[0]
+    let slot = pending[0]
     if (!slot) throw Error('extra frame')
-    const t = slot.time + slot.count*32, p = slot.used, len = aac.length+4
-    if (t > 32767 || p+3+len > slot.bytes.length || len > 16382) throw Error('audio overflow')
-    slot.bytes.set([0xa3,64+(len>>8),len,128+plan.selected,t>>8,t,128],p)
-    slot.bytes.set(aac,p+7)
-    slot.used += 3+len
-    slot.count++
-    if (--slot.wait === 0) {
-      pad(slot.bytes,slot.used)
-      pending.shift()
-      release()
+    // At 1.25x, two variable-size AAC packets can exceed a single Dolby
+    // block. Borrow the next block without changing the presentation time.
+    // Keep interleaving bounded and fail closed when there is no room.
+    if (slot.used + 7 + aac.length > slot.bytes.length && plan.rate === 1.25 && slot.used && pending[1]) {
+      const next = pending[1]
+      next.wait += slot.wait
+      next.delta -= slot.wait * hop
+      if (next.delta < -3 * hop) throw Error('audio backlog')
+      seal(slot)
+      slot = next
     }
+    // One tick was 48 samples before TimestampScale changed. Round absolute
+    // offsets, not AAC frame intervals, and retain signed cluster timecodes.
+    const t = slot.time + Math.round(slot.delta / 48), p = slot.used, len = aac.length+4
+    if (t < -32768 || t > 32767 || p+3+len > slot.bytes.length || len > 16382) throw Error('audio overflow')
+    // Void needs at least two bytes. Absorb a lone byte in the size field.
+    const wide = p+4+len === slot.bytes.length
+    const size = wide ? [32,len>>8,len] : [64+(len>>8),len]
+    slot.bytes.set([0xa3,...size,128+plan.selected,t>>8,t,128],p)
+    slot.bytes.set(aac,p+5+size.length)
+    slot.used += 1+size.length+len
+    slot.delta += hop
+    if (--slot.wait === 0) seal(slot)
   }
   function audio(b, block, n) {
     const track = vint(b,block.body,false)
@@ -87,9 +107,17 @@ function speedStream(plan, offset, codec, emit) {
       }
       sizes.push(len)
     }
-    const slot = queue(dest,count)
+    // Five Dolby frames give six AAC frames at 1.25x, four give three
+    // at 2x. Account across laces and clusters, independent of codec delay.
+    const first = Math.round(samples / hop)
+    const delta = first * hop - samples
+    samples += count * 1536
+    const frames = Math.round(samples / hop) - first
+    const slot = queue(dest,frames)
+    if (!frames) pad(dest,0)
     slot.time = ((b[p]<<8 | b[p+1]) << 16) >> 16
-    slot.used = slot.count = 0
+    slot.delta = delta
+    slot.used = 0
     for (let i=0; i<count; i++) {
       const end = i === count-1 ? block.end : at+sizes[i]
       if (!Number.isInteger(end) || end-at < 8 || end > block.end) throw Error('lace size')

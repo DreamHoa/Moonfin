@@ -78,7 +78,7 @@ import { getItemSecondarySubtitlePref, saveSecondarySubtitlePref, saveSubtitlePr
 import { kidsSubtitle, resolveInitialSubtitle, rewindSeek, rewindSubtitle } from './initialSubtitle.js'
 import { asServerAudioStream, directPlayAudio, resolveSeriesAudio } from './initialAudio.js'
 import { osdButtons } from './osdButtons.js'
-import { speedChoice } from './speedChoice.js'
+import { playbackRates, sourceFpsLimit, speedBitrateWarning, speedChoice } from './speedChoice.js'
 import { trackShortcutAction } from './trackShortcut.js'
 import { remoteShortcut } from '../../utils/keys.js'
 import { getVideoDisplayAspectRatio } from './aspectRatioUtils.js'
@@ -152,6 +152,7 @@ const FETCH_SHOW_DELAY_MS = 500
 const SUBTITLE_KINDS = ['subs', 'subSlot', 'secSubs', 'download', 'subOffset', 'secOffset', 'secAppearance', 'subSettings', 'subSync']
 // Each modal over the player, with the component that draws it.
 const MODALS = {
+  speed: 'track',
   audio: 'track',
   subs: 'track',
   subSync: 'track',
@@ -240,7 +241,7 @@ export default function Player(props) {
     subOn: false,
     isFavorite: false,
     zoomMode: 'fit',
-    speed: false,
+    speed: 1,
     speedBusy: false,
     qualityOn: pick(props.forceBitrate) != null,
     inParty: false,
@@ -510,7 +511,8 @@ export default function Player(props) {
     my.reopened = false
     my.slowReopened = false
     my.relayFailed = false
-    s.speed = s.speedBusy = false
+    s.speed = 1
+    s.speedBusy = false
     my.ending = null
     my.liveLag = null
     my.liveReadAt = 0
@@ -944,8 +946,8 @@ export default function Player(props) {
       subtitleStreams: (info.subtitleStreams || []).map(describeSubtitleStream),
     })
     engine.setZoom(s.zoomMode, my.aspect)
-    const speed = s.speed && !party.inPartyOrGroup() && !s.isLive && !s.preroll && !my.relayFailed
-      ? speedChoice(info, my.audioIndex) : null
+    const speed = s.speed > 1 && !party.inPartyOrGroup() && !s.isLive && !s.preroll && !my.relayFailed
+      ? speedChoice(info, my.audioIndex, s.speed) : null
     await engine.open({
       url: info.url,
       serverType: my.item?._serverType || session?.serverCredentials?.serverType || getServerType(),
@@ -968,7 +970,7 @@ export default function Player(props) {
       ...(tracks || {}),
     })
     if (gone || my.stopped || info !== my.info) return
-    if (s.speed && engine.playbackRate() !== 1.5) speedFallback()
+    if (s.speed > 1 && engine.playbackRate() !== s.speed) speedFallback()
     engine.setZoom(s.zoomMode, my.aspect)
     getHostAudioOutput().then((output) => output && serverLogger.playback('Playback: audio output', output))
   }
@@ -1922,14 +1924,14 @@ export default function Player(props) {
   }
   // The sped up file opens at its position, and AVPlay only gives the lines of a file it played from the start.
   function readsTextAtSpeed(stream) {
-    return s.speed && !!stream.fileText
+    return s.speed > 1 && !!stream.fileText
   }
-  // Around a change of speed: the lines AVPlay drew are read out of the file at 1.5x, and go back to AVPlay after,
+  // Around a change of speed: the lines AVPlay drew are read out of the file at higher rates, and go back to AVPlay after,
   // so the TV isn't asked for two readers of the same address longer than it has to.
   function moveTextForSpeed() {
     const stream = ((my.info && my.info.subtitleStreams) || []).find((x) => x.index === my.subIndex)
     if (!stream || !stream.fileText || stream.isAss) return
-    if (s.speed && my.nativeSub) {
+    if (s.speed > 1 && my.nativeSub) {
       const gen = ++my.cueGen
       const current = () => !gone && !my.stopped && my.subIndex === stream.index && gen === my.cueGen
       my.nativeSub = false
@@ -1939,7 +1941,7 @@ export default function Player(props) {
       readFromFile(stream, current).then((ok) => {
         if (!ok && current()) toast($L('Subtitles could not be loaded'))
       })
-    } else if (!s.speed && my.textSource) {
+    } else if (s.speed === 1 && my.textSource) {
       my.cueGen++
       disposeTextSource()
       my.cues = null
@@ -2181,7 +2183,16 @@ export default function Player(props) {
     s.panel = kind
     const track = refs.track
     const cancelRows = cancelRowList()
-    if (kind === 'audio') {
+    if (kind === 'speed') {
+      track.open({
+        title: '播放速度',
+        rows: playbackRates.map(rate => ({
+          id: rate, label: rate + '×', selected: s.speed === rate,
+          detail: rate === 1 ? '原速' : speedBitrateWarning(my.info, my.audioIndex, rate) ||
+            '保调立体声 · 片源最高 ' + sourceFpsLimit(my.info, rate) + ' 帧/秒',
+        })).concat(cancelRows),
+      })
+    } else if (kind === 'audio') {
       track.open({
         title: $L('Audio Track'),
         rows: (my.info.audioStreams || [])
@@ -2416,6 +2427,7 @@ export default function Player(props) {
     if (kind === 'secSubs' && id === 'appearance') return openPanel('secAppearance')
     closePanel()
     if (kind === 'audio') selectAudio(id)
+    else if (kind === 'speed') setSpeed(id)
     else if (kind === 'subs') selectSubtitle(id)
     else if (kind === 'secSubs') selectSecondary(id)
     else if (kind === 'sleep') setSleep(id)
@@ -2614,9 +2626,9 @@ export default function Player(props) {
   async function selectAudio(index) {
     if (index === my.audioIndex) return
     if (s.speedBusy) return
-    if (s.speed) {
-      await toggleSpeed()
-      if (gone || my.stopped || s.speed) return
+    if (s.speed > 1) {
+      await setSpeed(1)
+      if (gone || my.stopped || s.speed > 1) return
     }
     const streams = (my.info && my.info.audioStreams) || []
     const target = streams.find((x) => x.index === index)
@@ -2710,29 +2722,32 @@ export default function Player(props) {
     if (words && words.index !== my.subIndex) selectSubtitle(words.index)
   }
   function speedFallback() {
-    if (!s.speed) return
-    s.speed = false
+    if (s.speed === 1) return
+    s.speed = 1
+    // The fallback stream can already be open without a native subtitle.
+    // Keep the running file reader until an explicit switch or track change.
     toast('倍速处理不可用，已切回 1×')
   }
-  async function toggleSpeed() {
-    if (!my.info || gone || my.stopped || s.speedBusy) return
-    if (!s.speed) {
+  async function setSpeed(rate) {
+    if (!my.info || gone || my.stopped || s.speedBusy || s.speed === rate) return
+    if (rate > 1) {
       if (s.isLive || s.preroll || party.inPartyOrGroup() || (my.item?._serverType || getServerType()) !== 'emby')
         return toast('倍速仅支持单人播放 Emby 影片')
-      if (!speedChoice(my.info, my.audioIndex))
-        return toast('需直放 MKV，选择 48 kHz AC3 或 EAC3 音轨，视频不超过 40 帧/秒')
+      if (!speedChoice(my.info, my.audioIndex, rate))
+        return toast(speedBitrateWarning(my.info, my.audioIndex, rate) ||
+          rate + '× 需直放 MKV，48 kHz AC3 或 EAC3 音轨，视频不超过 ' + sourceFpsLimit(my.info, rate) + ' 帧/秒')
     }
     const current = playbackGuard()
     const at = my.pos
     dropScrub()
     s.speedBusy = true
-    s.speed = !s.speed
-    if (s.speed) my.relayFailed = false
-    toast(s.speed ? '正在切换到 1.5× · 立体声' : '正在恢复 1×')
+    s.speed = rate
+    if (rate > 1) my.relayFailed = false
+    toast(rate > 1 ? '正在切换到 ' + rate + '× · 立体声' : '正在恢复 1×')
     moveTextForSpeed()
     try {
       await reopenFile(at)
-      if (current() && !my.stopped && s.speed && engine.playbackRate() === 1.5) toast('1.5× · 立体声')
+      if (current() && !my.stopped && rate > 1 && engine.playbackRate() === rate) toast(rate + '× · 立体声')
     } catch {
       if (!current() || my.stopped) return
       speedFallback()
@@ -2762,7 +2777,6 @@ export default function Player(props) {
     else if (action === 'guide') openGuide()
     else if (action === 'record') openRecord()
     else if (action === 'zoom') toggleZoom()
-    else if (action === 'speed') toggleSpeed()
     else if (action === 'jumpToLive') jumpToLive()
     else if (action === 'favorite') toggleFavorite()
     // The party's chat bar and people panel are the layer's, and the controls hide under them as under any modal.
