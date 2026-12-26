@@ -384,8 +384,10 @@ globalThis.__platform = 'tizen'
   assert.equal(home.resumeDirect, true)
   assert.equal(home.positionMs, 628000)
   assert.ok(!av.calls.some(([kind]) => kind === 'pause'))
-  av.restoreAsync = (url, ms, prepare, ok) => { av.setState('READY'); ok() }
+  let manualPrepare
+  av.restoreAsync = (url, ms, prepare, ok) => { manualPrepare = prepare; av.setState('READY'); ok() }
   assert.equal(await engine.restore(home), true)
+  assert.equal(manualPrepare, false, 'the firmware must prepare the restored player')
   assert.equal(av.getState(), 'PLAYING')
   assert.equal(engine.isPaused(), false)
   assert.ok(av.calls.some(([kind, type]) => kind === 'select' && type === 'TEXT'))
@@ -394,7 +396,15 @@ globalThis.__platform = 'tizen'
   engine.pause()
   const paused = engine.suspend()
   assert.equal(paused.wasPlaying, false, 'a viewer pause should stay paused')
-  assert.equal(paused.resumeDirect, false)
+  assert.equal(paused.resumeDirect, true)
+  av.calls.length = 0
+  assert.equal(await engine.restore(paused), true)
+  assert.equal(engine.isPaused(), true)
+  assert.equal(av.getState(), 'READY')
+  engine.play()
+  assert.equal(av.getState(), 'PLAYING')
+  assert.ok(av.calls.some(([kind, type]) => kind === 'select' && type === 'TEXT'))
+  assert.ok(!av.calls.some(([kind]) => kind === 'open'))
   await start()
   const failed = engine.suspend()
   av.restoreAsync = (url, ms, prepare, ok, fail) => fail()

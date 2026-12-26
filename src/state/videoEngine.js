@@ -488,6 +488,7 @@ let avLastMs = null
 let pausedError = null
 let nativeCues = false
 let nativeSub = null
+let restoreTextOnPlay = false
 let pendingTracks = null
 let cueTimer = null
 
@@ -1052,6 +1053,7 @@ export const open = async (opts, recovery) => {
   if (nativeCues) emit('cue', '')
   nativeCues = false
   nativeSub = null
+  restoreTextOnPlay = false
   clearTimeout(cueTimer)
   const source = opts.mediaSource || {}
   line = {
@@ -1160,6 +1162,10 @@ export const play = () => {
   }
   if (mode === 'avplay') {
     tz.avplayPlay()
+    if (restoreTextOnPlay) {
+      restoreTextOnPlay = false
+      reassertNativeSubtitle()
+    }
     recording?.event('resume')
     avPaused = false
     playing()
@@ -1438,7 +1444,7 @@ export const suspend = () => {
   const speed = line.rate > 1
   // Only the original Emby file is still usable after a stop. A local relay is torn down
   // below and a transcode or live stream needs another server plan.
-  const resumeDirect = !!(wasPlaying && nativeCues && !relay && !speed && !line.isLive &&
+  const resumeDirect = !!(active && nativeCues && !relay && !speed && !line.isLive &&
     lastOpts?.serverType === 'emby' && lastOpts.playMethod === 'DirectPlay' &&
     !lastOpts.mediaSource?.LiveStreamId && /^mkv$/i.test(lastOpts.mediaSource?.Container))
   const suspended = avReady && !!line.url && tz.avplaySuspend()
@@ -1469,6 +1475,17 @@ export const restore = async (s) => {
     pausedError = null
     avPaused = false
     playing()
+  } else if (s.resumeDirect) {
+    // A viewer pause survives Home. TEXT can only be selected after leaving READY.
+    const state = tz.avplayGetState()
+    if (state === 'PLAYING') {
+      try {
+        tz.avplayPause()
+      } catch {
+        return false
+      }
+    } else if (state !== 'READY' && state !== 'PAUSED') return false
+    restoreTextOnPlay = true
   }
   return true
 }
