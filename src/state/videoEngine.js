@@ -84,6 +84,8 @@ let ended = false
 // Each open counts up, so a listener or timer left from the last stream does nothing.
 let gen = 0
 let suspension = 0
+// Home paused a film that was playing, and nothing has put it back yet.
+let awayPlaying = false
 // The open stream: where it starts in the title, whether its seeks go back to Silo, the title's length.
 let line = { offset: 0, viaServer: false, runTime: 0, isLive: false, url: '' }
 let moved = false
@@ -1054,6 +1056,7 @@ export const open = async (opts, recovery) => {
   nativeCues = false
   nativeSub = null
   restoreTextOnPlay = false
+  awayPlaying = false
   clearTimeout(cueTimer)
   const source = opts.mediaSource || {}
   line = {
@@ -1150,6 +1153,7 @@ const playVideo = () => {
 
 export const play = () => {
   holding = false
+  awayPlaying = false
   if (mode === 'avplay' && heldPlay) {
     const start = heldPlay
     heldPlay = null
@@ -1442,10 +1446,12 @@ export const suspend = () => {
   // The firmware can pause first. Only a pause requested here should survive Home.
   const active = avReady && moved && !ended && !lastError
   const released = active && (state === 'IDLE' || state === 'NONE')
-  const wasPlaying = state === 'PLAYING' || (active && !avPaused && (state === 'PAUSED' || released))
+  // Home again before a restore finishes finds the pause the first one made.
+  const wasPlaying = state === 'PLAYING' || awayPlaying || (active && !avPaused && (state === 'PAUSED' || released))
   if (wasPlaying) {
     if (state === 'PLAYING') tz.avplayPause()
     avPaused = true
+    awayPlaying = true
     paused()
   }
   const positionMs = avStreamMs(avTime * 1000)
@@ -1482,6 +1488,7 @@ export const restore = async (s) => {
     recording?.event('resume')
     pausedError = null
     avPaused = false
+    awayPlaying = false
     playing()
   } else if (s.resumeDirect) {
     // A viewer pause survives Home. TEXT can only be selected after leaving READY.

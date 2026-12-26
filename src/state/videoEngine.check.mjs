@@ -416,6 +416,23 @@ globalThis.__platform = 'tizen'
   assert.equal(av.getState(), 'PLAYING')
   assert.ok(av.calls.some(([kind, type]) => kind === 'select' && type === 'TEXT'))
   assert.ok(!av.calls.some(([kind]) => kind === 'open'))
+  // Home again while the first restore is still under way.
+  for (const state of ['IDLE', 'READY']) {
+    await start()
+    let late
+    av.restoreAsync = (url, ms, prepare, ok) => { late = ok }
+    const first = engine.restore(engine.suspend())
+    av.setState(state)
+    const again = engine.suspend()
+    assert.equal(again.wasPlaying, true, 'the pause was made by Home, not by the viewer')
+    late()
+    assert.equal(await first, null)
+    // Back at last: it plays, and a pause by the viewer counts again after that.
+    engine.play()
+    av.listener.oncurrentplaytime(629000)
+    engine.pause()
+    assert.equal(engine.suspend().wasPlaying, false)
+  }
   await start()
   const failed = engine.suspend()
   av.restoreAsync = (url, ms, prepare, ok, fail) => fail()
