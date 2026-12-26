@@ -325,7 +325,7 @@ export const drawSubtitles = (primary, secondary, style, secondaryLoaded, onLate
   return { src, x: left, y: top, w: canvas.width, h: canvas.height, alpha: place.alpha }
 }
 
-// The picture as pixels, the form this renderer uploads (its textures take no canvas).
+// The picture as pixels, for a texture that has to outlive the canvas, which the renderer empties once it's uploaded.
 export const pictureData = (pic) => {
   const c = pic && pic.src()
   return c && c.width && c.height ? c.getContext('2d').getImageData(0, 0, c.width, c.height) : null

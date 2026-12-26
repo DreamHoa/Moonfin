@@ -19,7 +19,7 @@ import { afterHomeReady } from '../../../utils/homeReady.js'
 // left on. A row of cards scrolled away hands its nodes to the next one coming in (pool.js).
 //
 // Props: `rows` (shaped, each with its `box` and its own `look`), `look` for the page, `band` ({ y, h, padTop, pin }, pin being how
-// far below the band's top a focused row rests), `firstMargin`, `preview`, `alpha`, `ref`. It calls
+// far below the band's top a focused row rests), `firstMargin`, `preview`, `alpha`, `ref`, `keepCard` (MediaRow's). It calls
 // onRowFocus(card, rowKey, index, rowIndex), onRowSelect(card, rowKey, index), onRowSeeAll(row),
 // onRowLoadMore(rowKey), onCardPreview(rowKey, card, rect) and onRowsNear(rowIndex). Its node has
 // focusRow(i) and cur().
@@ -301,6 +301,7 @@ export default function HomeRows(props) {
                 preview={props.preview}
                 dim={dim()}
                 startIndex={rowCur[row().key] || 0}
+                keepCard={props.keepCard}
                 onRowFocus={hand.onRowFocus}
                 onRowSelect={hand.onRowSelect}
                 onRowSeeAll={hand.onRowSeeAll}

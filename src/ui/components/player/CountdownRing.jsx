@@ -1,5 +1,5 @@
 import { createMemo } from 'solid-js'
-import { ringSrc } from './canvasArt.js'
+import { ringTexture } from './canvasArt.js'
 import { tx } from '../../fx.js'
 
 const RAD = Math.PI / 180
@@ -11,8 +11,8 @@ const RAD = Math.PI / 180
 // `size`, `stroke`, `progress`, `track` and `value` (the two colors).
 export default function CountdownRing(props) {
   let last = null
-  const full = () => ringSrc(props.size, props.stroke, false)
-  const half = () => ringSrc(props.size, props.stroke, true)
+  const full = () => ringTexture(props.size, props.stroke, false)
+  const half = () => ringTexture(props.size, props.stroke, true)
   const turn = createMemo(() => {
     const v = 360 * Math.min(1, Math.max(0, props.progress || 0))
     const d = last == null || v > last ? 0 : 300
@@ -24,12 +24,12 @@ export default function CountdownRing(props) {
   const capX = () => (props.size - props.stroke) / 2
   return (
     <view width={props.size} height={props.size}>
-      <view width={props.size} height={props.size} src={full()} color={props.track} />
+      <view width={props.size} height={props.size} texture={full()} color={props.track} />
       <view x={mid()} width={mid()} height={props.size} clipping>
-        <view x={-mid()} width={props.size} height={props.size} pivot={0.5} src={half()} color={props.value} transition={tx(ease())} rotation={turn().right * RAD} />
+        <view x={-mid()} width={props.size} height={props.size} pivot={0.5} texture={half()} color={props.value} transition={tx(ease())} rotation={turn().right * RAD} />
       </view>
       <view width={mid()} height={props.size} clipping>
-        <view width={props.size} height={props.size} pivot={0.5} src={half()} color={props.value} transition={tx(ease())} rotation={turn().left * RAD} />
+        <view width={props.size} height={props.size} pivot={0.5} texture={half()} color={props.value} transition={tx(ease())} rotation={turn().left * RAD} />
       </view>
       <view x={capX()} width={props.stroke} height={props.stroke} borderRadius={props.stroke / 2} color={props.value} />
       <view width={props.size} height={props.size} pivot={0.5} transition={tx(ease())} rotation={turn().v * RAD}>

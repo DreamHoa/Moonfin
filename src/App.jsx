@@ -19,7 +19,7 @@ import { KEY_MAP } from './app/keys.js'
 import { current, entries, router, setRouterHooks } from './app/router.js'
 import { focusNav, focusNavEntry } from './app/focus.js'
 import { focusActivePage } from './state/pages.js'
-import { Details, WatchParty } from './routes.js'
+import { Details, Player, Settings, WatchParty } from './routes.js'
 import { achievements, clearUnlocks, onAchievementsChange, shownIncomingMessage, syncAchievements } from './state/achievements.js'
 import * as audioPlayer from './state/audioPlayer.js'
 import { stopThemeMusic } from './state/themeMusic.js'
@@ -64,7 +64,8 @@ const AvatarPicker = lazy(() => import('./ui/components/shell/AvatarPicker.jsx')
 const ServerMessages = lazy(() => import('./ui/components/shell/ServerMessages.jsx'))
 const UpdateNotification = lazy(() => import('./ui/components/shell/UpdateNotification.jsx'))
 const Screensaver = lazy(() => import('./ui/components/shell/Screensaver.jsx'))
-const PRELOADS = [Details, DetailModals, AccountMenu, ShuffleOverlay, PartyLayer, ServerMessages, AvatarPicker, UpdateNotification, Screensaver]
+// Player and Settings are the biggest pages after Details, and the first press otherwise waits for their code.
+const PRELOADS = [Details, Player, DetailModals, Settings, AccountMenu, ShuffleOverlay, PartyLayer, ServerMessages, AvatarPicker, UpdateNotification, Screensaver]
 
 if (import.meta.env.VITE_LAB) import('./ui/components/shell/lab/Lab.jsx')
 

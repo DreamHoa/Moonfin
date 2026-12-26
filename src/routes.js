@@ -8,7 +8,8 @@ import Home from './pages/Home.jsx'
 
 // Details and its styles were a fifth of the code webOS compiled before its first frame, and a
 // signed-in launch seldom shows sign-in, the PIN gate or the setup wizard, so they load lazily too.
-// App's Quick Look draws this same Details, and App loads it in the background once Home has shown.
+// App's Quick Look draws this same Details, and App loads it in the background once Home has shown,
+// with Player and Settings, the biggest pages after it.
 export const Details = lazy(() => import('./pages/Details/Details.jsx'))
 const Login = lazy(() => import('./pages/Login.jsx'))
 const PinGate = lazy(() => import('./pages/Shell/PinGate.jsx'))
@@ -20,7 +21,7 @@ const GenreBrowse = lazy(() => import('./pages/Library/GenreBrowse.jsx'))
 const Genres = lazy(() => import('./pages/Library/Genres.jsx'))
 const Favorites = lazy(() => import('./pages/Library/Favorites.jsx'))
 const Search = lazy(() => import('./pages/Search/Search.jsx'))
-const Player = lazy(() => import('./pages/Player/Player.jsx'))
+export const Player = lazy(() => import('./pages/Player/Player.jsx'))
 const SeerrDiscover = lazy(() => import('./pages/Seerr/Discover.jsx'))
 const SeerrRequests = lazy(() => import('./pages/Seerr/Requests.jsx'))
 const SeerrBrowse = lazy(() => import('./pages/Seerr/Browse.jsx'))
@@ -33,7 +34,7 @@ const Calendar = lazy(() => import('./pages/Media/Calendar.jsx'))
 const CalendarMonth = lazy(() => import('./pages/Media/CalendarMonth.jsx'))
 const Books = lazy(() => import('./pages/Media/Books.jsx'))
 const Reader = lazy(() => import('./pages/Media/Reader.jsx'))
-const Settings = lazy(() => import('./pages/Settings/Settings.jsx'))
+export const Settings = lazy(() => import('./pages/Settings/Settings.jsx'))
 const Games = lazy(() => import('./pages/Games/Games.jsx'))
 const KidsWall = lazy(() => import('./pages/Kids/KidsWall.jsx'))
 const GameSystem = lazy(() => import('./pages/Games/GameSystem.jsx'))

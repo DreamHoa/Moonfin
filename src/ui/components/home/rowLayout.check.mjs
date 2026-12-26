@@ -1,6 +1,6 @@
 // Self-check for rowLayout.js: node src/ui/components/home/rowLayout.check.mjs
 import assert from 'node:assert/strict'
-import { rowBox, placeholderCard, skeletonBoxes, laneWindow, bandWindow } from './rowLayout.js'
+import { rowBox, placeholderCard, skeletonBoxes, laneWindow, bandWindow, cardStillAt } from './rowLayout.js'
 
 const s = { homeRowsPosterSize: 'default', homeRowsStyle: 'carousel' }
 const carousel = { style: 'carousel', modernItemsBottom: 24, spacing: 0 }
@@ -59,3 +59,12 @@ assert.deepEqual(bandWindow(rows, 4000, 1038, 10), [9, 14])
 assert.deepEqual(bandWindow(rows, 0, 1038, 15), [0, 16])
 assert.deepEqual(bandWindow([], 0, 1038, 0), [0, 0])
 console.log('windows ok')
+
+// A row read again behind the viewer: the card they're on is found again after new ones land ahead of it or
+// others go, and one that's gone leaves its place to the card that took it.
+const cardsOf = (...ids) => ids.map((Id) => ({ raw: { Id } }))
+assert.equal(cardStillAt(cardsOf('a', 'b', 'c'), cardsOf('new', 'a', 'b', 'c'), 1), 2)
+assert.equal(cardStillAt(cardsOf('gone', 'a', 'b'), cardsOf('a', 'b'), 1), 0)
+assert.equal(cardStillAt(cardsOf('a', 'b', 'c'), cardsOf('a', 'c'), 1), 1)
+assert.equal(cardStillAt(cardsOf('a'), cardsOf('a', 'b'), 1), 1)
+console.log('kept card ok')

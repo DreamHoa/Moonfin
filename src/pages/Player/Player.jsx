@@ -83,7 +83,7 @@ import { trackShortcutAction } from './trackShortcut.js'
 import { remoteShortcut } from '../../utils/keys.js'
 import { getVideoDisplayAspectRatio } from './aspectRatioUtils.js'
 import { resolveSubtitleStyleSettings, getSubtitleFontPx, getAssFontScale } from '../../utils/subtitleConstants.js'
-import { drawSubtitles, pictureData } from './subtitleCanvas.js'
+import { drawSubtitles } from './subtitleCanvas.js'
 import { languageMatches, languageTag } from '../../utils/audioLanguage.js'
 import { createPopups } from './popups.js'
 import { findNextAirDate } from './nextAirDate.js'
@@ -1741,7 +1741,8 @@ export default function Player(props) {
     // The texture holds the pixels only until they're on the GPU, so a long film's lines don't pile up in memory.
     // shortcut: a picture the renderer evicts and reloads comes back blank until the next line, which only happens
     // after the player was hidden. Keep the pixels if that ever shows.
-    let held = pictureData(pic)
+    // The canvas itself goes up, since reading it back first has the page wait for the graphics process on every line.
+    let held = pic.w && pic.h ? pic.src() : null
     if (!held) {
       s.subTex = null
       return

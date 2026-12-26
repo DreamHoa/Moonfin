@@ -8,6 +8,7 @@ import {
   featuredConfigKey,
   hasDynamicRowConfig,
   rowConfigKey,
+  storedRowsUse,
   isCacheValid,
   isEmptySection,
   loadBrowseCache,
@@ -124,6 +125,19 @@ assert.equal(await loadBrowseCache('http://s', 'other'), null)
 assert.equal((await loadBrowseCache('http://s', 'u')).userId, 'u')
 await clearBrowseCache()
 assert.equal(await loadBrowseCache('http://s', 'u'), null)
+// Rows stored under half an hour ago stand in for a load. Older ones are drawn while Home reads them again, up to
+// three days, and rows for other settings, with no libraries, with no rows or from the future never are.
+const HOUR = 60 * 60 * 1000
+const aged = (age, more) => ({ rowConfigKey: 'per-library', libraries: [{ Id: 'lib1' }], rowData: rows, timestamp: Date.now() - age, ...more })
+assert.equal(storedRowsUse(aged(HOUR / 4), 'per-library'), 'fresh')
+assert.equal(storedRowsUse(aged(12 * HOUR), 'per-library'), 'old')
+assert.equal(storedRowsUse(aged(12 * HOUR, { rowConfigKey: undefined }), 'per-library'), 'old')
+assert.equal(storedRowsUse(aged(73 * HOUR), 'per-library'), null)
+assert.equal(storedRowsUse(aged(12 * HOUR), 'merged-recent'), null)
+assert.equal(storedRowsUse(aged(12 * HOUR, { libraries: [] }), 'per-library'), null)
+assert.equal(storedRowsUse(aged(12 * HOUR, { rowData: [] }), 'per-library'), null)
+assert.equal(storedRowsUse(aged(12 * HOUR, { timestamp: undefined }), 'per-library'), null)
+assert.equal(storedRowsUse(null, 'per-library'), null)
 // The keys and the rows that skip the caches.
 assert.equal(rowConfigKey({}), 'per-library')
 assert.equal(rowConfigKey({ mergeRecentRowsByType: true, recentlyReleasedSeriesType: 'episodes', hideWatchedInRecentRows: true }), 'merged-recent:episodes:hide-watched')

@@ -1254,6 +1254,69 @@ patch(
   '${fontFamily}, moonfin-marks, sans-serif`; /* moonfin: modifier capitals in sans */'
 )
 
+// Text with no spaces, as Chinese and Japanese are, breaks and cuts one character at a time, and the renderer measured
+// every one of them again for each line of each text. A character's width (or a pair's, for its kerning) in a font
+// doesn't change until another face loads, so it's measured once.
+const canvasFonts = core + 'text-rendering/CanvasFontHandler.js'
+patch(
+  canvasFonts,
+  '/* moonfin: character widths are kept */',
+  `export const measureText = (text, fontFamily, letterSpacing) => {
+    if (letterSpacing === 0) {
+        return measureContext.measureText(text).width;`,
+  `/* moonfin: character widths are kept */
+const MAX_WIDTHS = 20000;
+let widthsOf = Object.create(null);
+let widths = Object.create(null);
+let widthCount = 0;
+export const forgetWidths = () => {
+    widthsOf = Object.create(null);
+    widths = Object.create(null);
+    widthCount = 0;
+};
+// The measuring context has just taken this font.
+export const measuresFor = (font) => {
+    if (widthCount > MAX_WIDTHS) {
+        forgetWidths();
+    }
+    widths = widthsOf[font] || (widthsOf[font] = Object.create(null));
+};
+const widthOf = (text) => {
+    if (text.length > 2) {
+        return measureContext.measureText(text).width;
+    }
+    let width = widths[text];
+    if (width === undefined) {
+        width = widths[text] = measureContext.measureText(text).width;
+        widthCount++;
+    }
+    return width;
+};
+export const measureText = (text, fontFamily, letterSpacing) => {
+    if (letterSpacing === 0) {
+        return widthOf(text);`
+)
+patch(
+  canvasFonts,
+  '/* moonfin: spaced characters too */',
+  `        width += measureContext.measureText(char).width + letterSpacing;`,
+  `        /* moonfin: spaced characters too */ width += widthOf(char) + letterSpacing;`
+)
+patch(
+  canvasFonts,
+  '/* moonfin: another face, other widths */',
+  `            stage.platform.addFont(loadedFont);`,
+  `            stage.platform.addFont(loadedFont);
+            /* moonfin: another face, other widths */ forgetWidths();`
+)
+patch(
+  core + 'text-rendering/CanvasTextRenderer.js',
+  '/* moonfin: widths by font */',
+  `    measureContext.font = font;`,
+  `    measureContext.font = font;
+    /* moonfin: widths by font */ CanvasFontHandler.measuresFor(font);`
+)
+
 // Chrome sets "fi" and "fl" as one ligature glyph where the face has one (Press Start 2P's fills one
 // cell), unless letter spacing turns ligatures off. Drawn as two glyphs, the i landed on the f and
 // "moonfin" read "moonfn". A face whose atlas holds U+FB01 and U+FB02 (scripts/fonts.mjs, EXTRA)

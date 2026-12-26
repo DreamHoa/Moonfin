@@ -3,6 +3,13 @@
 import { isCarouselRow, modernCardMetrics, MODERN_CAPTION_ROOM } from './modernCardLayout.js'
 import { classicCardSize } from './rowPeek.js'
 
+// Where the card at `at` in `was` stands in `now`, the same row read again, or `at` when it's gone.
+export const cardStillAt = (was, now, at) => {
+  const id = was && was[at] && was[at].raw && was[at].raw.Id
+  const to = id ? now.findIndex((c) => c.raw && c.raw.Id === id) : -1
+  return to >= 0 ? to : at
+}
+
 // Any line without a height of its own sits on a 33px line.
 const LINE = 33
 

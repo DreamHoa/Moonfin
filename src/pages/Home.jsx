@@ -29,7 +29,7 @@ import * as settings from '../state/settings.js'
 import { playThemeMusic, releaseThemeMusic } from '../state/themeMusic.js'
 import { shell, shellApp } from '../state/shell/shellState.js'
 import { getApiKey, getServerUrl, getUserId } from '../services/jellyfinApi.js'
-import { getActiveParentalFilter, getBlockedRatings } from '../services/parentalControls.js'
+import { getActiveParentalFilter, getBlockedRatings, withoutBlockedItems } from '../services/parentalControls.js'
 import { withoutBlockedOrUnrated } from '../utils/parentalFilter.js'
 import { openSeerrCard } from './Seerr/seerrModels.js'
 import { isLiveTvProgram } from '../utils/liveTvLibrary.js'
@@ -459,13 +459,19 @@ function FullHome(props) {
       const { serverUrl, userId } = owner()
       const stored = isSiloServer(serverUrl) ? null : await cache.loadBrowseCache(serverUrl, userId)
       if (g !== gen) return { g }
-      const valid =
-        stored &&
-        (stored.rowConfigKey || 'per-library') === key &&
-        cache.isCacheValid(stored.timestamp, cache.CACHE_TTL_LIBRARIES) &&
-        Array.isArray(stored.libraries) &&
-        stored.libraries.length > 0
-      if (valid) {
+      const use = cache.storedRowsUse(stored, key)
+      // Older rows show at once in place of the skeleton, without waiting on the server, and every section is
+      // read again. The bar goes by its own stored set, as on any other start.
+      if (use === 'old') {
+        restore(stored.rowData.map((r) => ({ ...r, items: withoutBlockedItems(r.items) })))
+        mem.libraries = serverLibraries() || store.libraries || stored.libraries
+        mem.rowData = loadedRows()
+        mem.timestamp = stored.timestamp
+        mem.recentAt = stored.recentAt || stored.timestamp
+        mem.rowConfigKey = key
+        return { g, featured: [mem.featuredItems, mem.featuredConfigKey], after: refreshStoredRows }
+      }
+      if (use) {
         restore(stored.rowData)
         mem.libraries = stored.libraries
         mem.rowData = loadedRows()
@@ -593,7 +599,8 @@ function FullHome(props) {
   let lastVolatile = 0
   let lastRecent = 0
   let hides = 0
-  const reloadSections = (pick) => {
+  // `stored` rows clear for an empty read too, as they would had Home loaded without them.
+  const reloadSections = (pick, stored = false) => {
     slots.forEach((slot) => {
       if (slot.started && !slot.loaded && pick[slot.section.id]) slot.rereadAfterLoad = true
     })
@@ -611,7 +618,7 @@ function FullHome(props) {
       // Watching card finished, say).
       if (g !== gen || !got || read < (slot.applied || 0)) return
       slot.applied = read
-      if (!CLEARABLE[slot.section.id] && !got.length) return
+      if (!stored && !CLEARABLE[slot.section.id] && !got.length) return
       heardFromServer(got)
       // A row that reads back as it was keeps its object, so Back from Details doesn't build its
       // cards again (on webOS that held the keys a few hundred ms after every Back).
@@ -638,6 +645,20 @@ function FullHome(props) {
       cache.memoryCache.recentAt = Date.now()
       remember()
       redrawMediaBar()
+    })
+  }
+  // Every section behind rows restored from an earlier day, read once for this start.
+  let refreshingStored = false
+  const refreshStoredRows = () => {
+    refreshingStored = true
+    loadFetchedVolatile = lastVolatile = lastRecent = Date.now()
+    const all = {}
+    slots.forEach((slot) => (all[slot.section.id] = true))
+    reloadSections(all, true).then((done) => {
+      refreshingStored = false
+      if (!done) return
+      cache.memoryCache.recentAt = Date.now()
+      remember()
     })
   }
   // Set when the player closes, so the rows read again even right after a load.
@@ -969,6 +990,7 @@ function FullHome(props) {
             firstMargin={firstMargin()}
             preview={previewKey()}
             alpha={rowsAlpha()}
+            keepCard={(at) => refreshingStored && (touched || at > 0)}
             onRowFocus={onRowFocus}
             onRowSelect={onRowSelect}
             onRowSeeAll={onRowSeeAll}

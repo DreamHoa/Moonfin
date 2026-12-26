@@ -159,7 +159,7 @@ export default function LoadingAnimation(props) {
               y={box().labelY}
               width={labelArt().w}
               height={labelArt().h}
-              src={labelArt().src}
+              texture={labelArt().texture}
               alpha={pulse() ? 1 : 0.4}
               scale={pulse() ? 1 : 0.98}
               transition={{ alpha: PULSE, scale: PULSE }}

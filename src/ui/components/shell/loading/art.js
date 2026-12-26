@@ -1,6 +1,7 @@
 // The canvas drawing of the loading animations (the spinner, the moon phases and the gradient
 // label), run once per size and kept as images, since the renderer can't run a canvas per frame
 // cheaply. The moon's phase is baked into MOON_FRAMES frames.
+import { getRenderer } from '@solidtv/solid'
 import { normalLine } from '../../../text.js'
 
 const canvasOf = (w, h) => {
@@ -257,23 +258,33 @@ export const moonPhases = (size, paletteName) =>
 
 // The label: bold capitals in the browser's Roboto with the letter spacing after
 // every character, filled with the Moonfin gradient across its own box, on a line-height: normal
-// line. `face` is a loaded Roboto Bold FontFace family.
-export const labelImage = (text, size, spacing, face) =>
-  once('label' + text + size + spacing + face, () => {
+// line. `face` is a loaded Roboto Bold FontFace family. It's a texture whose canvas is drawn each time the renderer
+// uploads it. As a data URL it held the page as playback started, waiting on the graphics process.
+export const labelImage = (text, size, spacing, face) => {
+  const art = once('label' + text + size + spacing + face, () => {
     const measure = canvasOf(1, 1).getContext('2d')
     measure.font = `${size}px ${face}, sans-serif`
     const w = measure.measureText(text).width + spacing * text.length
     const h = normalLine(size)
-    const canvas = canvasOf(w, h)
-    const ctx = canvas.getContext('2d')
-    ctx.font = measure.font
-    ctx.textBaseline = 'alphabetic'
-    const fill = ctx.createLinearGradient(0, 0, w, 0)
-    fill.addColorStop(0, '#aa5cc3')
-    fill.addColorStop(1, '#00a4dc')
-    ctx.fillStyle = fill
     // Each letter at the width of the run before it, so kerning stays as CSS has it.
-    const baseline = Math.round(0.927734 * size)
-    for (let i = 0; i < text.length; i++) ctx.fillText(text.charAt(i), measure.measureText(text.slice(0, i)).width + spacing * i, baseline)
-    return { src: canvas.toDataURL('image/png'), w, h }
+    const starts = []
+    for (let i = 0; i < text.length; i++) starts.push(measure.measureText(text.slice(0, i)).width + spacing * i)
+    const draw = () => {
+      const canvas = canvasOf(w, h)
+      const ctx = canvas.getContext('2d')
+      ctx.font = measure.font
+      ctx.textBaseline = 'alphabetic'
+      const fill = ctx.createLinearGradient(0, 0, w, 0)
+      fill.addColorStop(0, '#aa5cc3')
+      fill.addColorStop(1, '#00a4dc')
+      ctx.fillStyle = fill
+      const baseline = Math.round(0.927734 * size)
+      for (let i = 0; i < text.length; i++) ctx.fillText(text.charAt(i), starts[i], baseline)
+      return canvas
+    }
+    return { draw, w, h }
   })
+  // The renderer hands back the one it still has for the key.
+  const texture = getRenderer().stage.txManager.createTexture('ImageTexture', { src: art.draw, key: 'label:' + size + ':' + spacing + ':' + face + ':' + text })
+  return { texture, w: art.w, h: art.h }
+}

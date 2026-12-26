@@ -5,7 +5,7 @@ import ClassicCard from './ClassicCard.jsx'
 import CarouselPanel, { panelBackdrop } from './CarouselPanel.jsx'
 import RatingsRow from './RatingsRow.jsx'
 import { focusArt, preloadUrls } from './artPreload.js'
-import { laneWindow } from './rowLayout.js'
+import { cardStillAt, laneWindow } from './rowLayout.js'
 import { isMdblistEnabled } from '../../../services/mdblistApi.js'
 import { nearRowEnd } from '../../../utils/rowPaging.js'
 import * as settings from '../../../state/settings.js'
@@ -30,7 +30,8 @@ import { onlyChanges } from '../../onlyChanges.js'
 // (pool.js). Given another row, it starts over as that one and keeps its nodes.
 //
 // Props: `row` (a shaped row with `cards` and `seeAll`), `box` (rowLayout.rowBox), `look`, `leftNav`,
-// `preview` (the 'rowKey|cardKey' whose preview plays), `startIndex`, `x`, `y`, `ref`. It calls
+// `preview` (the 'rowKey|cardKey' whose preview plays), `startIndex`, `x`, `y`, `ref`, `keepCard(index)` (whether
+// focus follows its card when the row's cards change, rather than staying in place). It calls
 // onRowFocus(card, rowKey, index) once focus has rested on a card for 50ms, onRowSelect(card,
 // rowKey, index) on Enter, onRowSeeAll(row), onRowLoadMore(rowKey) near the end, onRowGrow(rowKey,
 // h) as a grown Modern card's text outgrows the row, onRowCur(rowKey, index) on every move, and
@@ -236,10 +237,19 @@ export default function MediaRow(props) {
   const panelKeys = createMemo(() => Object.keys(panels()), undefined, { equals: (a, b) => a.join() === b.join() })
 
   // A reload can leave the remembered card past the end.
+  let cardsRow = untrack(() => props.row.key)
   createEffect(
     on(
       cards,
-      (list) => {
+      (list, was) => {
+        // The row was read again behind the viewer, so focus stays on its card and not on its place.
+        const sameRow = cardsRow === props.row.key
+        cardsRow = props.row.key
+        const to = was && sameRow && cur() < was.length && props.keepCard && props.keepCard(cur()) ? cardStillAt(was, list, cur()) : cur()
+        if (to !== cur()) {
+          batch(() => (setCur(to), setLanding(to)))
+          if (props.onRowCur) props.onRowCur(props.row.key, to)
+        }
         if (cur() >= count()) setCur(Math.max(0, list.length - 1))
         if (landing() >= list.length) setLanding(Math.max(0, list.length - 1))
       },

@@ -123,8 +123,17 @@ export const isCacheValid = (timestamp, ttl) => {
   return Date.now() - timestamp < ttl
 }
 
-// Stored rows older than this say nothing about which sections are empty now.
+// Stored rows older than this say nothing about which sections are empty now, and aren't drawn.
 const STORED_ROWS_MAX_AGE = 3 * 24 * 60 * 60 * 1000
+
+// How Home may use stored rows: 'fresh' ones stand in for a load, 'old' ones are drawn while every
+// section is read again, and null means they don't answer for these settings at all.
+export const storedRowsUse = (stored, key) => {
+  if (!stored || (stored.rowConfigKey || 'per-library') !== key || !Array.isArray(stored.libraries) || !stored.libraries.length) return null
+  if (isCacheValid(stored.timestamp, CACHE_TTL_LIBRARIES)) return 'fresh'
+  const age = Date.now() - stored.timestamp
+  return stored.rowData && stored.rowData.length && age >= 0 && age < STORED_ROWS_MAX_AGE ? 'old' : null
+}
 
 const fillsSection = (row, id) =>
   !!(row.items && row.items.length > 0) &&

@@ -25,6 +25,37 @@ assert.deepEqual(lines('aaaa bbbb cccccccc dd', 100, 2), ['aaaa bbbb', 'cccccccc
 // overflows 58 and loses its r.
 assert.equal(truncateLineEnd(measure, 'f', 0, 'power,x', measure('power,x'), '', 58, '…', 10)[0], 'powe…')
 
+// Canvas text measures each character (or pair) once per font, lays out as it did, and starts over when a face loads.
+const canvasFonts = await import(pathToFileURL(join(root, 'node_modules/@solidtv/renderer/dist/src/core/text-rendering/CanvasFontHandler.js')).href)
+let measured = 0
+const ctx = { font: '', measureText: (t) => (measured++, { width: [...t].reduce((w, c) => w + (c.charCodeAt(0) > 255 ? 20 : 9 + (c.charCodeAt(0) % 5)), 0) + (ctx.font === 'big' ? 7 : 0) }) }
+canvasFonts.init(ctx, ctx)
+const useFont = (f) => {
+  ctx.font = f
+  canvasFonts.measuresFor(f)
+}
+const overview = '主角在一次意外之后离开家乡，沿途遇到了各种各样的人，也逐渐明白了自己真正想要的东西。'.repeat(6) + ' 2026 Power, Harley Quinn'
+const wrapped = (measureWith, spacing) => wrapText(measureWith, overview, 'f', 300, spacing, '…', 'break-word', 4)
+for (const spacing of [0, 2]) {
+  const plainMeasure = (t) => (spacing ? [...t].reduce((w, c) => w + ctx.measureText(c).width + spacing, 0) : ctx.measureText(t).width)
+  useFont(`small${spacing}`)
+  const want = wrapped(plainMeasure, spacing)
+  measured = 0
+  assert.deepEqual(wrapped(canvasFonts.measureText, spacing), want)
+  const first = measured
+  measured = 0
+  assert.deepEqual(wrapped(canvasFonts.measureText, spacing), want)
+  assert.ok(measured < 12 && measured < first, `${measured} of ${first} measured again`)
+}
+useFont('big')
+const inBig = canvasFonts.measureText('中', 'f', 0)
+useFont('small0')
+assert.notEqual(canvasFonts.measureText('中', 'f', 0), inBig)
+canvasFonts.forgetWidths()
+measured = 0
+canvasFonts.measureText('中', 'f', 0)
+assert.equal(measured, 1)
+
 // A quad clear of the box around every waiting text is answered without checking each one, and the
 // answer is the one checking each would give. Coordinates on a 10px grid land on shared edges often.
 const { WebGlRenderer } = await import(pathToFileURL(join(root, 'node_modules/@solidtv/renderer/dist/src/core/renderers/webgl/WebGlRenderer.js')).href)
