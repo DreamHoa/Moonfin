@@ -54,21 +54,51 @@ function speedStream(plan, offset, codec, emit) {
       emit(b)
     }
   }
+  // A group of equal, consecutive Dolby packets can share one SimpleBlock.
+  // Never join across a gap, cluster boundary or a block that forbids lacing.
+  function pack(slot, item) {
+    const group = slot.group
+    if (!group || !group.length || group.length >= 64) return false
+    const first = group[0], n = group.length+1, size = first.data.length
+    const len = 5+n*size
+    let width = len < 16383 ? 2 : 3
+    if (1+width+len > slot.bytes.length) return false
+    if (item.data.length !== size || item.time !== first.time+group.length*codec.period) return false
+    if (!slot.packed && !group.every((x,i) => x.data.length === size && x.time === first.time+i*codec.period)) return false
+    if (slot.bytes.length === 2+width+len) width++
+    group.push(item)
+    slot.packed = width
+    slot.used = 1+width+len
+    return true
+  }
+  function writeGroup(slot) {
+    const b = slot.bytes, group = slot.group, width = slot.packed
+    let len = slot.used-1-width
+    b[0] = 0xa3
+    for (let i=width; i>0; i--) { b[i] = len; len >>= 8 }
+    b[1] |= 128 >> (width-1)
+    const t = group[0].time-slot.cluster
+    b.set([128+plan.selected,t>>8,t,132,group.length-1],1+width)
+    let at = 6+width
+    for (const item of group) { b.set(item.data,at); at += item.data.length }
+  }
   function put(slot, item) {
     const len = item.data.length+4, wide = len > 16382 ? 1 : 0
     const size = 3+wide+len
-    if (slot.used+size > slot.bytes.length) return false
+    if (slot.packed || slot.used+size > slot.bytes.length) return pack(slot,item)
     const t = item.time-slot.cluster
     if (t > 32767 || t < -32768) throw Error('audio time')
     slot.last = slot.used
     slot.bytes.set([0xa3, ...(wide ? [32+(len>>16),len>>8,len] : [64+(len>>8),len]), 128+plan.selected,t>>8,t,128],slot.used)
     slot.bytes.set(item.data,slot.used+7+wide)
     slot.used += size
+    if (slot.group) slot.group.push(item)
     return true
   }
   function seal() {
     while (pending.length && pending[0].end <= made) {
       const slot = pending.shift(), b = slot.bytes
+      if (slot.packed) writeGroup(slot)
       if (b.length-slot.used === 1) {
         // One spare byte cannot hold a Void. Spend it on a longer size field.
         const p = slot.last, len = slot.used-p-3
@@ -127,6 +157,7 @@ function speedStream(plan, offset, codec, emit) {
       sizes.push(len)
     }
     const slot = queue(dest,true)
+    if (count > 1) slot.group = []
     slot.cluster = cluster
     slot.time = cluster + (((b[p]<<8 | b[p+1]) << 16) >> 16)
     slot.used = 0

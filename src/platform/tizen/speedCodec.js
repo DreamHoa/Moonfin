@@ -54,7 +54,8 @@ function speedCodec(core, eac3, report, speed) {
       const lfe = plus ? packet[4] & 1 : (packet[6] >> (mode === 7 ? 0 : mode === 2 ? 2 : 4)) & 1
       if (!!lfe !== (mode === 7)) throw Error('audio layout')
       const channels = mode === 7 ? 6 : mode
-      stats.bitrate = rate(laced ? packet.length-8 : packet.length,channels)
+      // speedStream can reuse a fixed lace when individual headers do not fit.
+      stats.bitrate = rate(packet.length,channels)
       if (!input) input = core._malloc(65536)
       core._sc_rate(speed)
       const n = core._sc_open(eac3 ? 1 : 0, channels, stats.bitrate, start)

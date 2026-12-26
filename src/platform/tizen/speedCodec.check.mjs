@@ -119,6 +119,46 @@ for (const [ordinal, codec, name] of [[0,'ac3','A_AC3'],[1,'eac3','A_EAC3']]) {
   }
 }
 
+// A fixed lace has just one block header, even with no padding. A pair can
+// yield two output packets at 1.25x and 1.5x. They must not lose a bitrate
+// step just to make room for a second header.
+for (const rate of [1.25, 1.5, 2]) for (const ordinal of [0, 1]) {
+  const codec = ordinal ? 'eac3' : 'ac3'
+  const p = speedPlan(index.head.slice(), { ordinal, count: 2, codec, rate }, index.cues)
+  const old = blocks(source, 1e6).filter(b => b[0] === p.selected).map(b => b[2])
+  const size = old[0].length
+  const parts = []
+  let frames = 0
+  for (const count of [2, 2, 3, 4, 5, 8, 12, 32, 64]) {
+    const t = frames*32, len = 5+count*size
+    const head = len < 16383 ? [64+(len>>8),len] : [32+(len>>16),len>>8,len]
+    parts.push(Uint8Array.of(0xa3,...head,128+p.selected,t>>8,t,132,count-1), ...old.slice(frames,frames+count))
+    frames += count
+  }
+  const offset = p.header.length, input = join([p.header,...parts])
+  const { out, report } = run(p, input, offset, 331)
+  assert.equal(report.lost, 0)
+  assert.equal(report.bitrate, size*250)
+  assert.equal(out.length, input.length-offset)
+  let packets = 0
+  for (let i=0; i<out.length;) {
+    const h = readElementHeader(out,i), b = i+h.headerLength
+    if (h.id === 0xa3) {
+      assert.equal(out[b], 128+p.selected)
+      assert.equal(out[b+1]*256+out[b+2], packets*32*rate)
+      const laced = out[b+3] === 132, count = laced ? out[b+4]+1 : 1
+      assert.equal(h.size, 4+Number(laced)+count*size)
+      for (let k=0; k<count; k++) {
+        const at = b+4+Number(laced)+k*size
+        assert.equal(out[at]*256+out[at+1], 0x0b77)
+      }
+      packets += count
+    } else assert.equal(h.id, 0xec)
+    i = b+h.size
+  }
+  assert.equal(packets, Math.ceil(frames/rate))
+}
+
 const plan = speedPlan(index.head.slice(), { ordinal: 0, count: 2, codec: 'ac3', rate: 1.5 }, index.cues)
 // One unreadable frame keeps its time but cannot disappear from diagnostics.
 // A run of broken frames must stop the relay before it serves silent playback.
