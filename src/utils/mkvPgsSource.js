@@ -259,11 +259,11 @@ export const parseCues = (bytes, start, size, trackNumber = null) => {
 
 /** Parse the file header: segment data offset, timestamp scale, tracks and cue position. */
 export const parseHeader = (bytes) => {
-	const header = {segmentDataOffset: 0, timestampScale: 1000000, tracks: [], tracksEnd: 0, cuesOffset: null, attachmentsOffset: null};
+	const header = {segmentDataOffset: 0, segmentEnd: Infinity, timestampScale: 1000000, tracks: [], tracksEnd: 0, cuesOffset: null, attachmentsOffset: null};
 	forEachChild(bytes, 0, bytes.length, (element, bodyStart) => {
 		if (element.id !== ID.Segment || element.unknownSize) return;
 		header.segmentDataOffset = bodyStart;
-		const segmentEnd = bodyStart + element.size;
+		const segmentEnd = header.segmentEnd = bodyStart + element.size;
 		forEachChild(bytes, bodyStart, Math.min(segmentEnd, bytes.length), (child, childBody) => {
 			if (child.id === ID.SeekHead) {
 				forEachChild(bytes, childBody, childBody + child.size, (seek, seekBody) => {
@@ -430,7 +430,8 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 
 	const readCues = async (offset) => {
 		const start = header.segmentDataOffset + offset;
-		let bytes = await fetchRange(start, start + HEAD_BYTES - 1);
+		// Some TVs drop the body of a range that runs past the end of the file, and the index is often the last thing in it.
+		let bytes = await fetchRange(start, Math.min(start + HEAD_BYTES, header.segmentEnd) - 1);
 		const headerOfCues = readElementHeader(bytes, 0);
 		if (!headerOfCues || headerOfCues.id !== ID.Cues) return [];
 		const end = headerOfCues.headerLength + headerOfCues.size;
@@ -461,7 +462,7 @@ export const createInBandPgsSource = ({streamUrl, subtitleOrdinal, getTime, star
 
 	const readAccessUnit = async (cue) => {
 		const blockStart = await clusterDataOffset(cue.clusterPosition) + cue.relativePosition;
-		const probe = await fetchRange(blockStart, blockStart + BLOCK_PROBE_BYTES - 1);
+		const probe = await fetchRange(blockStart, Math.min(blockStart + BLOCK_PROBE_BYTES, header.segmentEnd) - 1);
 		const element = readElementHeader(probe, 0);
 
 		// FFmpeg's muxer, which HandBrake uses, keeps a subtitle that has a duration in a
