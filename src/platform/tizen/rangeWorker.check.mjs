@@ -2,11 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { setImmediate as tick } from 'node:timers/promises'
+import { coreSource } from '../../../scripts/speedCodecs.mjs'
+import { seekReader } from './seekReader.js'
+import { speedPlan } from './speedPlan.js'
 
 const source = readFileSync(new URL('./rangeWorker.js', import.meta.url), 'utf8')
 const block = 4 * 1024 * 1024
 const size = 10 * block
-function setup(mode = 'two') {
+function setup(mode = 'two', speed) {
   const calls = [], messages = [], output = [], deadlines = [], waits = []
   let incoming, pump, addr, writable = true
   const net = {
@@ -14,7 +17,9 @@ function setup(mode = 'two') {
     poll: ([p]) => p.id === 1 ? !!incoming : writable, accept4: () => 2,
     recv(_, bytes) { bytes.set(incoming); const length = incoming.length; incoming = null; return length },
     send(_, bytes) {
-      const length = Math.min(65536, bytes.length)
+      const length = Math.min(65536, bytes.length, speed?.remaining ?? Infinity)
+      if (speed?.remaining != null) speed.remaining -= length
+      if (!length) return 0
       output.push(Buffer.from(bytes.subarray(0, length)))
       return length
     },
@@ -39,10 +44,10 @@ function setup(mode = 'two') {
         resolve(new Response(new Uint8Array(end - start + 1 + delta).fill(start / block + 1),
           { status, headers: { 'Content-Range': range } })) })
     }),
+    ...speed?.globals,
   })
-  self.onmessage({ data: { source: 'https://example.invalid/file', size, mode } })
-  const path = new URL(messages[0]).pathname
-  function get(range, target = path) {
+  const ready = self.onmessage({ data: { source: 'https://example.invalid/file', size: speed?.size ?? size, mode, plan: speed?.plan } })
+  function get(range, target = new URL(messages[0]).pathname) {
     incoming = new TextEncoder().encode('GET ' + target + ' HTTP/1.1\r\nRange: bytes=' + range + '\r\n\r\n')
     pump()
   }
@@ -52,8 +57,69 @@ function setup(mode = 'two') {
     waits.shift().fn()
     await tick()
   }
-  return { calls, output, messages, get, pump, deadlines, waits, retry, blockWrites: () => { writable = false },
+  return { ready, calls, output, messages, get, pump: () => pump(), deadlines, waits, retry, blockWrites: () => { writable = false },
     post: data => self.onmessage({ data }), close: () => self.onmessage({ data: null }) }
+}
+// Different encoder starting points give different bytes even when the audio
+// is on the same time grid. One range response must finish the other's packet.
+{
+  const media = new Uint8Array(readFileSync(new URL('../../../vendor/speedcore/test/dolby.mkv', import.meta.url)))
+  const core = await Function('process', coreSource()+'return make_speedcore()')(undefined)
+  const raw = name => readFileSync(new URL('./'+name+'.js', import.meta.url), 'utf8')
+  const codecs = Function(raw('speedStream')+raw('speedCodec')+'\nreturn { speedStream, speedCodec }')()
+  let reads = 0
+  async function fetch(_, { headers }) {
+    reads++
+    const [a,b] = headers.Range.slice(6).split('-').map(Number)
+    return new Response(media.slice(a,b+1), { status: 206, headers: { 'Content-Range': 'bytes '+a+'-'+b+'/'+media.length } })
+  }
+  const nativeFetch = globalThis.fetch
+  globalThis.fetch = fetch
+  const index = await seekReader('local', media.length).speedHeader().finally(() => { globalThis.fetch = nativeFetch })
+  for (const [ordinal,codec] of [[0,'ac3'],[1,'eac3']]) for (const rate of [1.25,1.5,2]) {
+    const plan = speedPlan(index.head.slice(), { ordinal, count: 2, codec, rate }, index.cues)
+    const speed = { size: media.length, plan, globals: { ...codecs, fetch, make_speedcore: async () => core } }
+    const w = setup('three', speed)
+    await w.ready
+    async function read(start, end) {
+      w.output.length = 0
+      w.get(start+'-'+end)
+      for (let i=0; i<200; i++) {
+        await tick()
+        w.pump()
+        assert.ok(!w.messages.includes(null))
+        if (w.output.slice(1).reduce((n,b) => n+b.length,0) >= end-start+1) break
+      }
+      const body = Buffer.concat(w.output.slice(1))
+      assert.equal(body.length,end-start+1)
+      return body
+    }
+    const all = await read(0, media.length-1)
+    const at = all.indexOf(Buffer.from([11,119]),plan.offsets[2])
+    assert.ok(at > 0)
+    const cut = at+311
+    const front = await read(0,cut-1)
+    const tail = await read(cut,cut+29)
+    assert.ok(tail.equals(all.subarray(cut,cut+30)), codec+' '+rate+' split packet')
+    const before = reads
+    assert.ok((await read(0,31)).equals(all.subarray(0,32)))
+    assert.equal(reads,before,'header probe needs no upstream range')
+    const back = await read(cut+23,cut+400)
+    assert.ok(Buffer.concat([front,tail,back.subarray(7)]).equals(all.subarray(0,cut+401)))
+    // A replacement GET after a short socket write is also a split, even
+    // though the original range was open ended. Use a different slot.
+    const next = all.indexOf(Buffer.from([11,119]),at+3000)
+    assert.ok(next > at)
+    w.output.length = 0
+    w.get('0-')
+    speed.remaining = next+200
+    for (let i=0; i<200 && speed.remaining; i++) { await tick(); w.pump() }
+    assert.equal(speed.remaining,0)
+    delete speed.remaining
+    assert.ok(Buffer.concat(w.output.slice(1)).equals(all.subarray(0,next+200)))
+    assert.ok((await read(next+200,next+400)).equals(all.subarray(next+200,next+401)))
+    w.close()
+  }
 }
 {
   const w = setup()

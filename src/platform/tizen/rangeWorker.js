@@ -11,6 +11,23 @@ let source, size, active, lanes
 let prefix, deadline
 let speedPlanData, speedCore
 
+// A new GET may restart the encoder at a different cluster. Retain complete
+// audio slots cut by a range or a short write, so a subsequent GET cannot
+// splice bytes from two encodings of one Dolby packet. One worker serves
+// just one file, track and rate. Never retain a view into a video buffer.
+const splitAudio = new Map()
+let splitBytes = 0
+function rememberAudio(at, audio) {
+  if (audio.length > 1024*1024 || splitAudio.has(at)) return
+  while (splitAudio.size >= 8 || splitBytes + audio.length > 1024*1024) {
+    const oldest = splitAudio.keys().next().value
+    splitBytes -= splitAudio.get(oldest).length
+    splitAudio.delete(oldest)
+  }
+  splitAudio.set(at, audio)
+  splitBytes += audio.length
+}
+
 function closeSocket(id) {
   try { net.close(id) } catch {}
 }
@@ -130,7 +147,8 @@ function pump(job) {
       parts.shift()
       continue
     }
-    const bytes = part.queue[0]
+    const item = part.queue[0]
+    const bytes = item.audio ? item.bytes : item
     let n
     try { n = net.send(job.id, bytes, tv.MsgFlags.MSG_NOSIGNAL) }
     catch (e) {
@@ -139,9 +157,11 @@ function pump(job) {
       return stop()
     }
     if (n <= 0) return
+    if (item.audio && (n < bytes.length || bytes.length < item.audio.length)) rememberAudio(item.at, item.audio)
     if (job.out) job.queued -= n
     if (n < bytes.length) {
-      part.queue[0] = bytes.subarray(n)
+      if (item.audio) item.bytes = bytes.subarray(n)
+      else part.queue[0] = bytes.subarray(n)
       return
     }
     part.queue.shift()
@@ -177,6 +197,13 @@ function request(id, text) {
     writable: new tv.PollFd(id, tv.PollFlags.POLLOUT, 0), parts: [{ queue: [bytes], complete: true }] }
   if (speedPlanData) {
     const job = active
+    // The complete, rewritten header is already in the plan. A header-only
+    // probe needs neither a decoder nor another upstream read.
+    if (end < speedPlanData.header.length) {
+      job.parts.push({ queue: [speedPlanData.header.subarray(start,end+1)], complete: true })
+      job.next = end+1
+      return
+    }
     // A probe can resume in the middle of an EBML element. Decode from
     // the preceding cluster and trim the reply to the original byte range.
     let from = 0
@@ -192,14 +219,19 @@ function request(id, text) {
     job.end = Math.min(size-1, end+block)
     job.read = job.written = job.next = from
     try {
-      job.stream = speedStream(speedPlanData, from, speedCodec(speedCore, speedPlanData.eac3, stats => postMessage({ speed: stats }), speedPlanData.rate), b => {
+      job.stream = speedStream(speedPlanData, from, speedCodec(speedCore, speedPlanData.eac3, stats => postMessage({ speed: stats }), speedPlanData.rate), (b, audio) => {
+        const at = job.written
         const lo = Math.max(0,start-job.written), hi = Math.min(b.length,end+1-job.written)
         job.written += b.length
         if (hi <= lo) return
         job.queued += hi-lo
         let part = job.out[job.out.length-1]
         if (!part || part.queue.length >= 64) job.out.push(part = { queue: [], complete: true })
-        part.queue.push(b.subarray(lo,hi))
+        if (audio) {
+          const slot = splitAudio.get(at) || b
+          if (slot.length !== b.length) throw Error('audio slot')
+          part.queue.push({ at, audio: slot, bytes: slot.subarray(lo,hi) })
+        } else part.queue.push(b.subarray(lo,hi))
       })
     } catch { return fail() }
   }

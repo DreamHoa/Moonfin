@@ -49,9 +49,10 @@ function speedStream(plan, offset, codec, emit) {
   }
   function release() {
     while (output.length && !output[0].wait) {
-      const b = output.shift().bytes
-      queued -= b.length
-      emit(b)
+      const slot = output.shift()
+      queued -= slot.bytes.length
+      // Only the selected audio gets re-encoded. Its slot has its own buffer.
+      emit(slot.bytes, slot.end != null)
     }
   }
   // A group of equal, consecutive Dolby packets can share one SimpleBlock.
