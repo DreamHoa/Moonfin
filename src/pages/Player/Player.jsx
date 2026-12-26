@@ -3352,7 +3352,7 @@ export default function Player(props) {
     try {
       if (await engine.seekInRelay(at)) return
       if (gone || my.stopped || mine !== my.startGen) return
-      await reopenFile(at)
+      await reopenFile(engine.reopenTarget(at))
     } catch {
       if (!gone && mine === my.startGen) onError({ kind: 'avplay', message: 'Direct seek failed' })
     } finally {

@@ -34,7 +34,10 @@ try {
     })
   }
   const reader = seekReader('test', file.length)
+  assert.equal(reader.near(11970), null, 'nothing read yet')
   const first = await reader.load(11970)
+  assert.equal(reader.near(11970), 12000)
+  assert.equal(reader.near(16500), null)
   assert.equal(first.aim, 11999)
   assert.equal(first.start, 305)
   assert.equal(first.bytes.length, block)

@@ -1303,6 +1303,14 @@ export const seekInRelay = async (to) => {
     if (current === relay) relaySeeking = false
   }
 }
+// Where a sped up file reopens for a seek. An IDLE seek plays from the keyframe before its target, up to a
+// whole GOP early, which can put a skip forward back where it started. So a keyframe just after the
+// target is taken instead, as a seek at 1x does. The margin covers the rounding of the new time scale.
+const KEYFRAME_MARGIN_MS = 20
+export const reopenTarget = (seconds) => {
+  const ms = relay && line.rate > 1 ? relay.near?.(Math.round(seconds * 1000)) : null
+  return ms != null && ms > seconds * 1000 ? (ms + KEYFRAME_MARGIN_MS) / 1000 : seconds
+}
 export const seek = async (seconds) => {
   const to = Math.max(0, seconds)
   if (mode === 'avplay') {

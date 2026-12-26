@@ -3,6 +3,7 @@
 // record what they were asked.
 //   node --conditions=browser src/state/videoEngine.check.mjs
 import assert from 'node:assert/strict'
+import { closestCue } from '../platform/tizen/seekReader.js'
 import { registerHooks } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -200,6 +201,7 @@ globalThis.__platform = 'tizen'
   const originalRelay = globalThis.__relay
   globalThis.__relay = (url, size, fail, mode, speed) => ({
     url: 'http://127.0.0.1:12345/speed', speed: speed.rate, close() {},
+    near: ms => closestCue([320391, 330620, 335651, 345887].map(ms => ({ ms })), ms)?.ms ?? null,
   })
   for (const rate of [1.25, 1.5, 2]) {
     await engine.open({ ...opts, startSeconds: 90, speed: { ordinal: 0, rate } })
@@ -208,6 +210,15 @@ globalThis.__platform = 'tizen'
     assert.deepEqual(av.calls.filter(c => c[0] === 'seek').at(-1), ['seek', 90000 / rate, 'IDLE'])
     av.listener.oncurrentplaytime(90000 / rate + 2000)
     assert.equal(engine.currentTime(), 90 + 2 * rate, 'subtitle and progress clock remain in title seconds')
+    // From the TV: +10 s from the keyframe at 335.651 played from 335.651 again, with the next one at 345.887.
+    const to = engine.reopenTarget(345.651)
+    assert.equal(engine.reopenTarget(338.384), 338.384, 'the keyframe before is where AVPlay goes anyway')
+    assert.equal(engine.reopenTarget(341), 341, 'no keyframe close enough')
+    await engine.open({ ...opts, startSeconds: to, speed: { ordinal: 0, rate } })
+    const sent = av.calls.filter(c => c[0] === 'seek').at(-1)[1]
+    // The file's own clock runs on whole nanoseconds per tick.
+    assert.ok(sent >= 345887 * Math.round(1000000 / rate) / 1000000, 'at or after the keyframe in the sped up file')
+    assert.ok(sent * rate < 345887 + 42, 'and not past the frame after it')
     await engine.stop()
   }
   globalThis.__relay = originalRelay
