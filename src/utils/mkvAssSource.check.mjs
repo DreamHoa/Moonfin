@@ -36,7 +36,7 @@ const LINES = [
 ]
 const FONT = Uint8Array.from({ length: 5000 }, (_, i) => i & 255)
 
-const build = (zlib, codec = 'S_TEXT/ASS', indexCues = true) => {
+const build = (zlib, codec = 'S_TEXT/ASS', indexCues = true, padding = 0) => {
   const pack = (text) => (zlib ? zlibSync(bytes(text)) : bytes(text))
   const encodings = zlib ? el(0x6d80, el(0x6240, el(0x5032, 1), el(0x5033, 0), el(0x5034, el(0x4254, 0)))) : []
   const tracks = el(0x1654ae6b,
@@ -58,20 +58,41 @@ const build = (zlib, codec = 'S_TEXT/ASS', indexCues = true) => {
     at += cluster.length
   }
   const files = el(0x1941a469,
-    el(0x61a7, el(0x466e, 'cover.jpg'), el(0x4660, 'image/jpeg'), el(0x465c, num(0, 3000))),
+    el(0x61a7, el(0x466e, 'cover.jpg'), el(0x4660, 'image/jpeg'), el(0x465c, new Uint8Array(3000 + padding))),
     el(0x61a7, el(0x466e, 'a.ttf'), el(0x4660, 'application/octet-stream'), el(0x465c, FONT)))
   const seek = (id, pos) => el(0x4dbb, el(0x53ab, num(id, 4)), el(0x53ac, num(pos, 4)))
   const index = seek(indexCues ? 0x1c53bb6b : 0x1654ae6b, indexCues ? at + files.length : seekSize + info.length)
   return bytes(el(0x1a45dfa3, 0), el(0x18538067, el(0x114d9b74, seek(0x1941a469, at), index), info, tracks, ...clusters, files, el(0x1c53bb6b, ...cues)))
 }
 
-let file, asked
+let file, asked, strict, exposeSize
 globalThis.fetch = async (url, { headers, cache }) => {
   const [, a, z] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number)
   asked.push([a, z, cache])
+  // On the TV even a 206 can fail while reading the body if the range goes past EOF.
+  if (strict && z >= file.length) return { status: 206, arrayBuffer: async () => { throw Error('past EOF') } }
+  if (exposeSize) return new Response(file.slice(a, z + 1), { status: 206, headers: { 'Content-Range': `bytes ${a}-${z}/${file.length}` } })
   return new Response(file.slice(a, z + 1), { status: 206 })
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms))
+
+strict = true
+for (const codec of ['S_TEXT/ASS', 'S_TEXT/UTF8']) {
+  for (exposeSize of [true, false]) {
+    file = build(false, codec, true, 70000)
+    asked = []
+    const got = []
+    const source = createInBandTextSource({ streamUrl: 'x', subtitleOrdinal: 1, ass: true, gentle: true, getTime: () => 119, onEvents: (e) => got.push(...e) })
+    assert.equal(await source.ready, true, 'read the trailing cue index without overshooting EOF')
+    await wait(30)
+    source.dispose()
+    assert.ok(asked.every(([a, z]) => a <= z && z < file.length))
+    assert.ok(asked.some(([, z]) => z === file.length - 1), 'include the last byte')
+    // ASS includes earlier overlapping lines, SRT starts at the last cue before 119s.
+    assert.equal(got.length, codec === 'S_TEXT/ASS' ? 4 : 1)
+  }
+}
+strict = false
 
 for (const zlib of [false, true]) {
   file = build(zlib)
@@ -92,7 +113,7 @@ for (const zlib of [false, true]) {
   const blocks = asked.length
   await wait(600)
   assert.equal(asked.length, blocks, 'nothing is asked for twice')
-  assert.equal(blocks, 8, 'head, index, three cluster heads, and one read for the two lines side by side')
+  assert.equal(blocks, 9, 'head, index header and body, three cluster heads and three block reads')
   const fonts = await source.readFonts(1000)
   assert.deepEqual(fonts.map((f) => f.name), ['a.ttf'])
   assert.deepEqual(fonts[0].bytes, FONT)

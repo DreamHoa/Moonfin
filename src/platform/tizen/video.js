@@ -433,14 +433,16 @@ export const avplayRestore = (url, resumeMs = 0) => {
 				resolve(ok);
 			};
 			try {
-				webapis.avplay.restoreAsync(url, timeMs, true, () => settle(true), () => settle(false));
+				// With bPrepare=true the app must prepare the player itself. Waiting for
+				// the restore callback alone would leave the BU8000 in IDLE.
+				webapis.avplay.restoreAsync(url, timeMs, false, () => settle(true), () => settle(false));
 				return;
 			} catch (e) {
 				console.warn('[tizenVideo] restoreAsync failed, trying restore:', e.message);
 			}
 		}
 		try {
-			webapis.avplay.restore(url, timeMs, true);
+			webapis.avplay.restore(url, timeMs, false);
 			resolve(true);
 		} catch (e) {
 			console.warn('[tizenVideo] restore failed:', e.message);

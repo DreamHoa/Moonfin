@@ -168,6 +168,8 @@ let block;
 globalThis.fetch = async (_, {headers, signal}) => {
 	const [, start, end] = /bytes=(\d+)-(\d+)/.exec(headers.Range).map(Number);
 	requests.push(start);
+	// As on the TV: a range past the end of the file loses its body.
+	if (start && end >= bytes.length) return {status: 206, arrayBuffer: async () => { throw new TypeError('Failed to fetch'); }};
 	if (start === block) await new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('aborted'))));
 	return {status: 206, arrayBuffer: async () => bytes.slice(start, end + 1).buffer};
 };

@@ -3,6 +3,7 @@
 // record what they were asked.
 //   node --conditions=browser src/state/videoEngine.check.mjs
 import assert from 'node:assert/strict'
+import { closestCue } from '../platform/tizen/seekReader.js'
 import { registerHooks } from 'node:module'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { dirname, join } from 'node:path'
@@ -200,6 +201,7 @@ globalThis.__platform = 'tizen'
   const originalRelay = globalThis.__relay
   globalThis.__relay = (url, size, fail, mode, speed) => ({
     url: 'http://127.0.0.1:12345/speed', speed: speed.rate, close() {},
+    near: ms => closestCue([320391, 330620, 335651, 345887].map(ms => ({ ms })), ms)?.ms ?? null,
   })
   for (const rate of [1.25, 1.5, 2]) {
     await engine.open({ ...opts, startSeconds: 90, speed: { ordinal: 0, rate } })
@@ -208,6 +210,15 @@ globalThis.__platform = 'tizen'
     assert.deepEqual(av.calls.filter(c => c[0] === 'seek').at(-1), ['seek', 90000 / rate, 'IDLE'])
     av.listener.oncurrentplaytime(90000 / rate + 2000)
     assert.equal(engine.currentTime(), 90 + 2 * rate, 'subtitle and progress clock remain in title seconds')
+    // From the TV: +10 s from the keyframe at 335.651 played from 335.651 again, with the next one at 345.887.
+    const to = engine.reopenTarget(345.651)
+    assert.equal(engine.reopenTarget(338.384), 338.384, 'the keyframe before is where AVPlay goes anyway')
+    assert.equal(engine.reopenTarget(341), 341, 'no keyframe close enough')
+    await engine.open({ ...opts, startSeconds: to, speed: { ordinal: 0, rate } })
+    const sent = av.calls.filter(c => c[0] === 'seek').at(-1)[1]
+    // The file's own clock runs on whole nanoseconds per tick.
+    assert.ok(sent >= 345887 * Math.round(1000000 / rate) / 1000000, 'at or after the keyframe in the sped up file')
+    assert.ok(sent * rate < 345887 + 42, 'and not past the frame after it')
     await engine.stop()
   }
   globalThis.__relay = originalRelay
@@ -359,6 +370,79 @@ globalThis.__platform = 'tizen'
   // AVPlay reports none of the playback stats.
   assert.equal(engine.playbackStats(), null)
   await engine.stop()
+}
+
+// Home can pause AVPlay before visibilitychange. It must not turn that into a viewer pause.
+{
+  const av = makeAvplay({ tracks: [{ type: 'TEXT', index: 3 }] })
+  globalThis.webapis = { avplay: av }
+  const stream = { index: 3, isEmbeddedNative: true, isTextBased: true }
+  const opts = {
+    url: 'http://s/v.mkv', serverType: 'emby', playMethod: 'DirectPlay',
+    mediaSource: { Container: 'mkv', MediaStreams: [{ Type: 'Video' }] },
+    nativeSub: { stream, streams: [stream] },
+  }
+  const start = async () => {
+    await engine.open(opts)
+    av.listener.oncurrentplaytime(627000)
+    av.listener.oncurrentplaytime(628000)
+  }
+  await start()
+  av.setState('PAUSED')
+  av.calls.length = 0
+  const home = engine.suspend()
+  assert.equal(home.wasPlaying, true, 'a system pause should resume')
+  assert.equal(home.resumeDirect, true)
+  assert.equal(home.positionMs, 628000)
+  assert.ok(!av.calls.some(([kind]) => kind === 'pause'))
+  let manualPrepare
+  av.restoreAsync = (url, ms, prepare, ok) => { manualPrepare = prepare; av.setState('READY'); ok() }
+  assert.equal(await engine.restore(home), true)
+  assert.equal(manualPrepare, false, 'the firmware must prepare the restored player')
+  assert.equal(av.getState(), 'PLAYING')
+  assert.equal(engine.isPaused(), false)
+  assert.ok(av.calls.some(([kind, type]) => kind === 'select' && type === 'TEXT'))
+  assert.ok(!av.calls.some(([kind]) => kind === 'open'))
+
+  engine.pause()
+  const paused = engine.suspend()
+  assert.equal(paused.wasPlaying, false, 'a viewer pause should stay paused')
+  assert.equal(paused.resumeDirect, true)
+  av.calls.length = 0
+  assert.equal(await engine.restore(paused), true)
+  assert.equal(engine.isPaused(), true)
+  assert.equal(av.getState(), 'READY')
+  engine.play()
+  assert.equal(av.getState(), 'PLAYING')
+  assert.ok(av.calls.some(([kind, type]) => kind === 'select' && type === 'TEXT'))
+  assert.ok(!av.calls.some(([kind]) => kind === 'open'))
+  await start()
+  const failed = engine.suspend()
+  av.restoreAsync = (url, ms, prepare, ok, fail) => fail()
+  assert.equal(await engine.restore(failed), false, 'let the page reopen when restore fails')
+  await start()
+  const rejected = engine.suspend()
+  av.restoreAsync = (url, ms, prepare, ok) => { av.setState('READY'); ok() }
+  const play = av.play
+  av.play = () => { throw Error('decoder lost') }
+  assert.equal(await engine.restore(rejected), false)
+  assert.equal(engine.isPaused(), true, 'do not report playback on a rejected play')
+  av.play = play
+  await start()
+  av.setState('IDLE')
+  const lost = engine.suspend()
+  assert.equal(lost.released, true)
+  assert.equal(lost.wasPlaying, true)
+  assert.equal(lost.suspended, false)
+  await start()
+  let finish
+  av.restoreAsync = (url, ms, prepare, ok) => { finish = ok }
+  const restoring = engine.restore(engine.suspend())
+  await engine.stop()
+  finish()
+  assert.equal(await restoring, null, 'a late restore belongs to the retired stream')
+  assert.equal(av.getState(), 'NONE')
+  events.length = 0
 }
 
 // Tizen: a 4K HLS transcode on Tizen 4, resumed.

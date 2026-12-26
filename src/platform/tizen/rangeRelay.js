@@ -74,7 +74,7 @@ export async function startRangeRelay(source, size, failed, mode, speed, heard) 
       if (data.speed) return heard?.(data.speed)
       clearTimeout(timer)
       ready = true
-      resolve({ url: data, close, seek, speed: plan?.rate || 1 })
+      resolve({ url: data, close, seek, near: reader.near, speed: plan?.rate || 1 })
     }
     worker.postMessage({ source, size, mode, plan })
   })

@@ -3352,7 +3352,7 @@ export default function Player(props) {
     try {
       if (await engine.seekInRelay(at)) return
       if (gone || my.stopped || mine !== my.startGen) return
-      await reopenFile(at)
+      await reopenFile(engine.reopenTarget(at))
     } catch {
       if (!gone && mine === my.startGen) onError({ kind: 'avplay', message: 'Direct seek failed' })
     } finally {
@@ -3551,8 +3551,7 @@ export default function Player(props) {
     playback.consumeBackgroundStopFired()
     if (my.hiddenWasPlaying) engine.play()
   }
-  // Tizen: the stop goes out and AVPlay suspends. The stream opens again where it was on return, and
-  // pauses again if it was paused, since the background stop ended the session and a restore can hang.
+  // Tizen: the stop goes out and AVPlay suspends. A direct file can survive the server stop.
   function tizenBackground() {
     if (my.suspended) return
     playback.reportBackgroundStop(posTicks())
@@ -3575,21 +3574,21 @@ export default function Player(props) {
     }
     const mine = my.startGen
     const reload = () =>
-      reloadHere().then((ok) => {
+      reloadHere(!sus.wasPlaying).then((ok) => {
         if (mine !== my.startGen || gone) return
         if (ok === false) showError('Playback failed. The file format may not be supported.')
-        else if (ok && !sus.wasPlaying) engine.pause()
       })
-    if (sus.suspended && stoppedOnServer) return reload()
+    if (sus.released || (sus.suspended && stoppedOnServer && !sus.resumeDirect)) return reload()
+    if (sus.suspended) {
+      // The playing event reports a fresh start after a successful restore.
+      engine.restore(sus).then((ok) => {
+        if (ok === false && mine === my.startGen && !gone && !my.stopped && !my.suspended) reload()
+      })
+      return
+    }
     if (stoppedOnServer) {
       my.reReport = false
       reportStartAt(posTicks())
-    }
-    if (sus.suspended) {
-      engine.restore(sus).then((ok) => {
-        if (!ok && mine === my.startGen && !gone) reload()
-      })
-      return
     }
     if (sus.wasPlaying) engine.play()
   }

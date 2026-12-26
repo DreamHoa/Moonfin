@@ -40,6 +40,8 @@ export function seekReader(source, size) {
   }
   return {
     cancel() { pending?.abort() },
+    // The keyframe closest to ms out of the index already read, null when none is close.
+    near: ms => (index && closestCue(index, ms)?.ms) ?? null,
     async speedHeader() {
       const controller = pending = new AbortController()
       const timer = setTimeout(() => controller.abort(), 9000)
